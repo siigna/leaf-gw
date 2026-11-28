@@ -30,7 +30,7 @@
 
 #define LEAF_GW_ADC_IGN 1U   /* PA1 = ADC1_IN1 */
 #define LEAF_GW_ADC_COIL 8U  /* PB0 = ADC1_IN8, COIL_SENSE: RELAY_COIL_LO mV = raw * 3300 * 32 / (4095 * 10) */
-#define LEAF_GW_RELAY_EN2_PORT GPIOC  /* PC8, Q2 (not yet driven: see hardware/board/SPEC.md "Fail-open relay") */
+#define LEAF_GW_RELAY_EN2_PORT GPIOC  /* PC8, Q2 (hardware/board/SPEC.md "Fail-open relay") */
 #define LEAF_GW_RELAY_EN2_PIN 8U
 
 /* The tree's clock_init() is written for the Ocelot's 16 MHz crystal (M 8,
@@ -62,8 +62,43 @@ void leaf_gw_set_led(uint8_t color, bool enabled) {
   set_gpio_output(GPIOC, 7, enabled);
 }
 
+/* Both coil switches. Energize Q2 first, release Q1 first, so PB12 (behind the
+ * watchdog's AND gate) is always the last on / first off. */
 void leaf_gw_relay(bool energize) {
-  set_gpio_output(GPIOB, 12, energize);
+  if (energize) {
+    set_gpio_output(LEAF_GW_RELAY_EN2_PORT, LEAF_GW_RELAY_EN2_PIN, true);
+    set_gpio_output(GPIOB, 12, true);
+  } else {
+    set_gpio_output(GPIOB, 12, false);
+    set_gpio_output(LEAF_GW_RELAY_EN2_PORT, LEAF_GW_RELAY_EN2_PIN, false);
+  }
+}
+
+uint32_t leaf_gw_coil_raw(void) {
+  return adc_get(LEAF_GW_ADC_COIL);
+}
+
+/* Busy-wait on the DWT cycle counter (SYSCLK 96 MHz, leaf_gw_clock_init). */
+#define LEAF_GW_CYCLES_PER_US 96U
+static void leaf_gw_wait_us(uint32_t us) {
+  uint32_t t0 = DWT->CYCCNT;
+  while ((DWT->CYCCNT - t0) < (us * LEAF_GW_CYCLES_PER_US)) {}
+}
+
+/* One self-test step (gw_supervisor.h sup_hw_coil_pulse). Interrupts are off,
+ * so no ISR can stretch a single-FET pulse past SUP_COIL_PULSE_MAX_US: the pulse
+ * is the settle plus one ADC conversion (~1 us), and the CAN RX FIFOs (3 deep)
+ * hold the at most 2 frames per side that 0.4 ms of 500 kbit can bring. */
+uint32_t leaf_gw_coil_pulse(bool q1, bool q2) {
+  ENTER_CRITICAL();
+  set_gpio_output(LEAF_GW_RELAY_EN2_PORT, LEAF_GW_RELAY_EN2_PIN, q2);
+  set_gpio_output(GPIOB, 12, q1);
+  leaf_gw_wait_us(SUP_COIL_SETTLE_US);
+  uint32_t raw = leaf_gw_coil_raw();
+  set_gpio_output(GPIOB, 12, false);
+  set_gpio_output(LEAF_GW_RELAY_EN2_PORT, LEAF_GW_RELAY_EN2_PIN, false);
+  EXIT_CRITICAL();
+  return raw;
 }
 
 /* Driving WDI starts the TPS3828's timer; floating it (input, no pull) stops it. */
@@ -86,13 +121,19 @@ bool leaf_gw_check_ignition(void) {
 void leaf_gw_init(void) {
   common_init_gpio();
 
-  /* safe states first: relay off, WDI floating, LED off */
+  /* safe states first: both coil switches off, WDI floating, LED off */
   leaf_gw_relay(false);
   leaf_gw_kick_release();   /* early() already cleared PUPDR: no pull */
   leaf_gw_set_led(0U, false);
 
   set_gpio_mode(GPIOA, 1, MODE_ANALOG);
+  set_gpio_mode(GPIOB, 0, MODE_ANALOG);   /* coil sense; PA10 / PB4 / PB13 stay as reset left them */
   adc_init();
+
+  /* cycle counter for the self-test pulse timing */
+  CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;
+  DWT->CYCCNT = 0U;
+  DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
 
   /* transceivers stay in standby until the supervisor brings them up */
   for (uint8_t i = 1U; i <= 3U; i++) {

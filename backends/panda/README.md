@@ -74,33 +74,100 @@ gives `arm-none-eabi-gcc`, scons and pycryptodome):
   relay coil has no supply there anyway).
 - **Watchdog kick** on PC6 (TPS3828 WDI), **status LED** on PC7. The Ocelot
   build leaves both alone.
+- **Two coil switches and coil sense.** PB12 (Q1, behind the watchdog AND
+  gate) and PC8 (Q2) in series; PB0 (ADC1_IN8) reads the coils' low side
+  through 22k / 10k. The Ocelot build has neither (`sup_init(.., false)`): it
+  skips every coil check and its `sup_hw_coil_pulse` is a stub, but it still
+  runs the bypass-opened probe. PA10, PB4 (bootloader pins with pull-ups) and
+  PB13 are never configured.
 
 ## Relay, watchdog and faults
 
 `gw_supervisor.c`, called once per main-loop pass:
 
-| state | transceivers | relay (PB12) | WDI (PC6) | forwarding | heartbeat | LED |
-|---|---|---|---|---|---|---|
-| `WAIT` | on | off (stock) | floating (watchdog off) | off | status 0 | 1 Hz blink |
-| `ENGAGING` | on | **on** | toggling | off | status 0 | on |
-| `ENGAGED` | on | on | toggling every 100 ms | **on** | `INLINE` (+ `OP_ACTIVE`) | on |
-| `FAULT` (latched) | standby | off | floating | off | **none** | 5 Hz blink |
+| state | transceivers | relays (PB12 + PC8) | WDI (PC6) | probe | forwarding | heartbeat | LED |
+|---|---|---|---|---|---|---|---|
+| `WAIT` | on | off (stock) | floating (watchdog off) | off | off | status 0 | 1 Hz blink |
+| `ENGAGING` | on | **on** | toggling | off | off | status 0 | on |
+| `PROBING` | on | on | toggling | **armed** | off | status 0 | on |
+| `ENGAGED` | on | on | toggling every 100 ms | off | **on**, substituting | `INLINE` (+ `OP_ACTIVE`) | on |
+| `PASSTHRU` (stuck policy) | on | off (but held) | floating | off | **on**, unmodified | **none** | 5 Hz blink |
+| `FAULT` (latched) | standby | off | floating | off | off | **none** | 5 Hz blink |
 
-- `WAIT` → `ENGAGING` once the transceivers have been up 10 ms, ignition is
-  on, no controller is bus-off, and both Chassis CAN sides received a frame in
-  the last 250 ms. WDI starts toggling before the relay energizes.
-- `ENGAGING` → `ENGAGED` after 10 ms of relay settle (G6K operate ≤ 3 ms).
-  Only then do the RX interrupts forward.
-- Any fault in `ENGAGING` / `ENGAGED` → `FAULT`, in this order in one pass:
-  forwarding off (and the queued chassis TX frames dropped), relay off, WDI
-  floated, transceivers to standby. Faults: ignition low, bus-off on any of the
-  three controllers (latched in the SCE interrupt, since auto bus-off recovery
-  can clear it within ~3 ms), no frame on either Chassis CAN side for 250 ms
-  (RX interrupt dead, or that side's bus dead), or a forwarding TX queue
-  overflow (frames lost).
+- `WAIT` → once the transceivers have been up 10 ms, ignition is on, no
+  controller is bus-off, and both Chassis CAN sides received a frame in the
+  last 250 ms: the **coil self-test**, all in one pass, each step one pulse
+  with interrupts off (`leaf_gw_coil_pulse`): set the switches, wait 0.4 ms
+  (≥ 5 × the 69 µs sense RC), read PB0, switch both off again. A pulse lasts
+  about 0.4 ms (cap `SUP_COIL_PULSE_MAX_US` 0.5 ms); the G6K datasheet gives
+  only a 3 ms *maximum* operate time, no minimum, so "a pulse doesn't move the
+  contacts" is a bench check (`BRINGUP.md` 5a).
+
+  | step | expect | low means | fault bit |
+  |---|---|---|---|
+  | a. both off | high (> 1.0 V at PB0) | stuck (policy below) | `SUP_F_STUCK` |
+  | b. Q2 only (PC8) | high | Q1 shorted | `SUP_F_Q1` |
+  | c. Q1 only (PB12; WDI is armed first) | high | Q2 shorted | `SUP_F_Q2` |
+
+  Any reading between 0.3 V and 1.0 V is `SUP_F_COIL`. It stops at the first
+  wrong reading and never energizes; pass → `ENGAGING`.
+- `ENGAGING`: both switches on (PC8, then PB12). From 2 ms on (≥ 1 ms on the
+  1 ms tick) the sense must read low (< 0.3 V); high = `SUP_F_DROP`. After 10 ms
+  (G6K operate ≤ 3 ms, plus bounce) → `PROBING`.
+- `PROBING`, the **bypass-opened probe**. Coil sense alone can't see a welded
+  NC contact (or a bypass that stays closed for any other reason), and
+  forwarding over a closed bypass would put every frame on the car's bus
+  twice. The probe transmits nothing: on one CAN bus each id has a single
+  transmitter, and stock the two halves are one bus, so once split they carry
+  disjoint ids, while joined every frame reaches both controllers. With
+  forwarding off, the RX interrupts mark each id seen per side
+  (`sup_probe_rx`, ids folded to 11 bits; a fold collision reads as joined,
+  failing toward stock). An id seen on both sides = bypass closed:
+  `SUP_F_BYPASS`, release. Pass = at least 4 frames on **each** side with no
+  shared id → `ENGAGED`, forwarding on. Not decided within 50 ms (a quiet side)
+  also counts as `SUP_F_BYPASS`. The split, unbridged window is therefore the
+  10 ms settle plus the probe, typically one or two 10 ms frame periods.
+- `ENGAGED`: only now do the RX interrupts forward (and substitute). The
+  sense is read every pass: high = relays dropped, the NC bypass is back on the
+  bus → `SUP_F_DROP` in that same pass; mid-range = `SUP_F_COIL`.
+- Any fault in `ENGAGING` / `PROBING` / `ENGAGED` / `PASSTHRU` → `FAULT`, in
+  this order in one pass: probe disarmed, forwarding off (and the queued
+  chassis TX frames dropped), relays off (PB12, then PC8), WDI floated,
+  transceivers to standby. Faults: ignition low, bus-off on any of the three
+  controllers (latched in the SCE interrupt, since auto bus-off recovery can
+  clear it within ~3 ms), no frame on either Chassis CAN side for 250 ms (RX
+  interrupt dead, or that side's bus dead), a forwarding TX queue overflow
+  (frames lost), and the coil and probe faults above.
+- In `FAULT`, with ignition up, a sense still reading low 2 ms after the
+  release means the switches are stuck closed: `SUP_F_STUCK` is added to the
+  fault. Recorded only: the board stays in `FAULT`, so if the relays really
+  are held the bus stays split and unbridged for the rest of the drive (a
+  second failure after a passing self-test; not yet handled).
 - `FAULT` lasts until power is cycled (IGN off and on): the car stays stock
   for the rest of the drive instead of retrying on a flaky bus. The heartbeat
   stops, so openpilot's panda rx check drops controls within about 1 s.
+
+### Stuck policy (`SUP_STUCK_POLICY_PASSTHRU`, gw_supervisor.h)
+
+"Both off reads low" has two causes the sense can't tell apart: both FETs
+shorted (relays **held**, Chassis CAN split, only the gateway can join it) or
+no coil supply (+5V_IGN or both coils missing: relays **released**, bypass
+joined). Default (`1`): run the probe with both switches still off.
+
+- Bypass open (held relays) → `PASSTHRU`: forward every frame both ways,
+  unmodified (the engine never runs), so the car keeps a stock-equivalent bus.
+  No heartbeat: openpilot only checks that the heartbeat is present, so silence
+  is how it learns of the fault, and it never offers longitudinal through a
+  gateway that won't substitute. The ordinary faults still apply; a sense
+  going **high** (switches recovered: relays released, bypass rejoined) stops
+  forwarding at once (`SUP_F_DROP`), as does a TX overflow, the symptom of
+  forwarding onto a joined bus.
+- Bypass closed (released relays) → `FAULT` (`SUP_F_STUCK | SUP_F_BYPASS`):
+  stay out, never forward.
+
+Build with `-DSUP_STUCK_POLICY_PASSTHRU=0` to latch `FAULT` on any stuck
+reading without probing (the car then has a split, unbridged bus if the relays
+really are held).
 
 **Why the kick is in the main loop.** The forwarding runs in the CAN RX
 interrupts, which keep firing even if the main loop is dead; a kick from an
@@ -117,7 +184,9 @@ The images are headless (no USB stack), so `Panda().flash()` and the
 bootstub's soft flasher can't reach them. Flash through the STM32 ROM
 bootloader (DFU) or SWD.
 
-**DFU (USB).** Hold the **DFU** button (SW1; or bridge the `BOOT0` pad to
+**DFU (USB).** Unplug the harness first: the ROM bootloader also listens on
+CAN2 (PB5 RX), and traffic there can make it pick CAN instead of USB. Hold the
+**DFU** button (SW1; or bridge the `BOOT0` pad to
 `3V3`) while plugging in USB-C, or while shorting the `NRST` pad to `GND`
 briefly. The board enumerates as `0483:df11` (STM32 BOOTLOADER). On the Ocelot
 Pro, hold SW1 while plugging in. Then:
@@ -128,8 +197,8 @@ dfu-util -d 0483:df11 -a 0 -s 0x08004000 -D result/leaf_gw_board.bin.signed
 dfu-util -d 0483:df11 -a 0 -s 0x08000000:leave -D result/bootstub.bin
 ```
 
-(Ocelot: `leaf_gw.bin.signed` instead.) In ROM DFU, PB12 is high-Z (its
-pull-down holds the relay off) and WDI floats (the TPS3828 is disabled), so the
+(Ocelot: `leaf_gw.bin.signed` instead.) In ROM DFU, PB12 and PC8 are high-Z
+(their pull-downs hold both coil switches off) and WDI floats (the TPS3828 is disabled), so the
 board stays in DFU without resetting.
 
 **SWD.** Pads `SWDIO`, `SWCLK`, `NRST`, `3V3`, `GND` (the `BOOT0` pad sits

@@ -23,7 +23,9 @@
  * when de-energized (reset/brown-out/IWDG trip). On the leaf-gw board it is
  * onboard and also gated by a TPS3828 watchdog; the Ocelot has none, so wire an
  * external one to PB12 (see ../../HARDWARE.md). gw_supervisor.c sequences it:
- * transceivers -> relay -> forwarding; on a fault, forwarding off -> relay off.
+ * transceivers -> coil self-test -> relays -> coil sense low -> bypass-opened
+ * probe -> forwarding; on a fault, forwarding off -> relays off. See README
+ * "Relay, watchdog and faults" (and SUP_STUCK_POLICY_PASSTHRU).
  */
 #include "../config.h"
 #include "libc.h"
@@ -96,6 +98,11 @@ static sup_t SUP;
 /* Set by the main loop (sup_hw_forward), read by the RX interrupts. Main never
  * preempts an ISR, so once it writes false no new chassis frame is queued. */
 static volatile bool fwd_on = false;
+static volatile bool sub_on = false;    /* engine may substitute (off: copy unmodified) */
+/* Bypass-opened probe (gw_supervisor.h sup_probe_t): armed by the main loop,
+ * filled by the two Chassis CAN RX ISRs while nothing is forwarded. */
+static volatile bool probe_on = false;
+static sup_probe_t PROBE;
 /* RX liveness and bus-off, written by the ISRs, read by the supervisor. */
 static volatile uint32_t adas_rx_cnt = 0U;
 static volatile uint32_t car_rx_cnt = 0U;
@@ -104,8 +111,9 @@ static volatile bool bus_off_seen = false;
 static inline uint32_t now_ms(void) { return TIM2->CNT; } /* TIM2 = 1 kHz, wraps at 2^32 ms */
 
 /* ---- supervisor hardware seam ---- */
-void sup_hw_forward(bool on) {
+void sup_hw_forward(bool on, bool substitute) {
   static bool was_on = false;
+  sub_on = on && substitute;
   fwd_on = on;
   if (was_on && !on) {
     /* drop chassis frames still queued, so none goes out after the relay rejoins the bus */
@@ -125,11 +133,21 @@ void sup_hw_xcvr(bool on) {
 
 void sup_hw_led(bool on) { current_board->set_led(LED_GREEN, on); }
 
+void sup_hw_probe(bool on) {
+  ENTER_CRITICAL();
+  if (on) { sup_probe_clear(&PROBE); }
+  probe_on = on;
+  EXIT_CRITICAL();
+}
+
 #ifdef LEAF_GW_BOARD
 void sup_hw_relay(bool on) { leaf_gw_relay(on); }
 void sup_hw_kick(bool level) { leaf_gw_kick(level); }
 void sup_hw_kick_release(void) { leaf_gw_kick_release(); }
+uint32_t sup_hw_coil_pulse(bool q1, bool q2) { return leaf_gw_coil_pulse(q1, q2); }
 static bool ign_ok(void) { return leaf_gw_check_ignition(); }
+static uint32_t coil_raw(void) { return leaf_gw_coil_raw(); }
+#define COIL_SENSE true
 #else
 /* Ocelot: external relay on PB12 (CONFIRM for your wiring: H4/H5 GPIO or an
  * IGN_OUT-gated FET). No external watchdog, no ignition sense (PA1 is IGN_OUT
@@ -137,7 +155,11 @@ static bool ign_ok(void) { return leaf_gw_check_ignition(); }
 void sup_hw_relay(bool on) { set_gpio_output(GPIOB, 12, on); }
 void sup_hw_kick(bool level) { UNUSED(level); }
 void sup_hw_kick_release(void) { }
+/* no second switch and no coil sense: sup_init(.., false) never calls this */
+uint32_t sup_hw_coil_pulse(bool q1, bool q2) { UNUSED(q1); UNUSED(q2); return 0U; }
 static bool ign_ok(void) { return true; }
+static uint32_t coil_raw(void) { return 0U; }
+#define COIL_SENSE false
 #endif
 
 /* Copy a received frame (id, IDE/RTR, DLC, data) into a TX mailbox. */
@@ -169,10 +191,11 @@ void CAN1_RX0_IRQ_Handler(void) {
   while ((CAN1->RF0R & CAN_RF0R_FMP0) != 0) {
     CAN_FIFOMailBox_TypeDef *mb = &CAN1->sFIFOMailBox[0];
     adas_rx_cnt++;
+    if (probe_on) { sup_probe_rx(&PROBE, 0U, GET_ADDR(mb)); }
     if (fwd_on) {
       CAN_FIFOMailBox_TypeDef m;
       rx_to_tx(mb, &m);
-      if (((mb->RIR & 4U) == 0U) && (GET_LEN(mb) == 8U)) {   /* std, 8 bytes: may substitute */
+      if (sub_on && ((mb->RIR & 4U) == 0U) && (GET_LEN(mb) == 8U)) {   /* std, 8 bytes: may substitute */
         uint8_t in[8], out[8];
         copy_bytes(mb, in);
         if (gw_on_adas_frame(&S, now_ms(), GET_ADDR(mb), in, out) == GW_SUBSTITUTE) {
@@ -190,6 +213,7 @@ void CAN1_RX0_IRQ_Handler(void) {
 void CAN2_RX0_IRQ_Handler(void) {
   while ((CAN2->RF0R & CAN_RF0R_FMP0) != 0) {
     car_rx_cnt++;
+    if (probe_on) { sup_probe_rx(&PROBE, 1U, GET_ADDR(&CAN2->sFIFOMailBox[0])); }
     if (fwd_on) {
       CAN_FIFOMailBox_TypeDef m;
       rx_to_tx(&CAN2->sFIFOMailBox[0], &m);
@@ -286,7 +310,7 @@ int main(void) {
   register_set_bits(&(CAN3->IER), CAN_IER_ERRIE | CAN_IER_BOFIE);
 
   gw_init(&S, OP_TIMEOUT_MS);
-  sup_init(&SUP, now_ms());   /* transceivers up; relay stays off (stock) */
+  sup_init(&SUP, now_ms(), COIL_SENSE);   /* transceivers up; relays stay off (stock) */
 
   watchdog_init();
   enable_interrupts();
@@ -311,8 +335,10 @@ int main(void) {
     in.adas_rx = adas_rx_cnt;
     in.car_rx = car_rx_cnt;
     in.fwd_errs = can_fwd_errs;
+    in.shared = PROBE.shared;
     EXIT_CRITICAL();
     in.ign = ign_ok();
+    in.coil_raw = coil_raw();
     sup_step(&SUP, now, &in);
 
     if (sup_heartbeat(&SUP) && ((uint32_t)(now - hb_last) >= LEAF_HB_PERIOD_MS)) {
