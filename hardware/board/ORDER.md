@@ -97,6 +97,8 @@ preview:
 | U8 (SOT-23-3, MCP1700) | pin 1 at the footprint's pin 1 mark (a new part, 180 rule untested for it) |
 | K2 (second relay) | its pin 1 mark at the footprint's pin 1, as K1 |
 | F1 (1812 PTC), L1 (6.8 µH) | centred on their pads (new footprints / parts) |
+| D10 (MBR120VLSF, SOD-123FL) | cathode band at pad 1, the +5V_SYS end. Reversed, it back-feeds the USB host's VBUS and the board is dead on USB alone |
+| Q2 (second relay FET, SOT-23) | pin 1 mark at the footprint's pin 1, as Q1 |
 | J1, J2 (Molex headers) | the body over its 18 holes; the locator peg on the hole outside the pin 1/2 column |
 
 Also check polarity on every diode, LED and ESD array: the cathode band, or

@@ -87,8 +87,10 @@ static void leaf_gw_wait_us(uint32_t us) {
 
 /* One self-test step (gw_supervisor.h sup_hw_coil_pulse). Interrupts are off,
  * so no ISR can stretch a single-FET pulse past SUP_COIL_PULSE_MAX_US: the pulse
- * is the settle plus one ADC conversion (~1 us), and the CAN RX FIFOs (3 deep)
- * hold the at most 2 frames per side that 0.4 ms of 500 kbit can bring. */
+ * is the settle plus one ADC conversion (~1 us). 0.4 ms of 500 kbit carries
+ * about 2 eight-byte frames per side but up to 4 short (DLC 0-2) ones, one more
+ * than the 3-deep RX FIFO: a frame may be dropped (FIFO overrun), harmless
+ * here because nothing is forwarded before engaging. */
 uint32_t leaf_gw_coil_pulse(bool q1, bool q2) {
   ENTER_CRITICAL();
   set_gpio_output(LEAF_GW_RELAY_EN2_PORT, LEAF_GW_RELAY_EN2_PIN, q2);
