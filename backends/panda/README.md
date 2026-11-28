@@ -139,10 +139,12 @@ gives `arm-none-eabi-gcc`, scons and pycryptodome):
   interrupt dead, or that side's bus dead), a forwarding TX queue overflow
   (frames lost), and the coil and probe faults above.
 - In `FAULT`, with ignition up, a sense still reading low 2 ms after the
-  release means the switches are stuck closed: `SUP_F_STUCK` is added to the
-  fault. Recorded only: the board stays in `FAULT`, so if the relays really
-  are held the bus stays split and unbridged for the rest of the drive (a
-  second failure after a passing self-test; not yet handled).
+  release means the switches are stuck closed (a failure after a passing
+  self-test): `SUP_F_STUCK` is added to the original fault bits and the stuck
+  policy below runs once, exactly as before engaging: transceivers back on,
+  probe with the switches off, bypass open → `PASSTHRU`, closed → back to
+  `FAULT` for good. A TX overflow that caused the original fault doesn't count
+  against the probe.
 - `FAULT` lasts until power is cycled (IGN off and on): the car stays stock
   for the rest of the drive instead of retrying on a flaky bus. The heartbeat
   stops, so openpilot's panda rx check drops controls within about 1 s.
@@ -164,6 +166,18 @@ joined). Default (`1`): run the probe with both switches still off.
   forwarding onto a joined bus.
 - Bypass closed (released relays) → `FAULT` (`SUP_F_STUCK | SUP_F_BYPASS`):
   stay out, never forward.
+- Ignition sense below 8 V (`SUP_IGN_MIN_MV`, the engage threshold; one ADC
+  sample per pass, no hysteresis or debounce) stops forwarding in that pass,
+  in `PASSTHRU` as everywhere else: losing IGN takes +5V_IGN with it, the held
+  relays release, and the bypass rejoins the bus.
+- **Residual case:** +5V_IGN lost while IGN stays up (buck failure, open coil
+  feed). The relays release onto the rejoined bus, but the coil sense then
+  reads 0 V, the same "low" as held relays, and the ignition sense is still
+  fine, so nothing flags it directly. Forwarding onto a joined bus echoes every
+  frame back to the other controller, which then forwards it again; the TX
+  queues overflow within milliseconds (`SUP_F_FWD`), and a stalled side trips
+  `SUP_F_STALL`. Those two are the only backstop; until one trips, the car's
+  bus carries duplicated frames.
 
 Build with `-DSUP_STUCK_POLICY_PASSTHRU=0` to latch `FAULT` on any stuck
 reading without probing (the car then has a split, unbridged bus if the relays

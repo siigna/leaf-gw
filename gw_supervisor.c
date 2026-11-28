@@ -188,11 +188,19 @@ void sup_step(sup_t *s, uint32_t now_ms, const sup_in *in) {
             }
             break;
         default:
-            /* SUP_FAULT: latched until power-cycle. Switches commanded off yet
-             * the sense reads low: they're stuck (bus split, nobody bridges). */
-            if (s->coil && in->ign && ((uint32_t)(now_ms - s->t_state) >= SUP_COIL_ON_MS) &&
+            /* SUP_FAULT: latched until power-cycle. Switches released yet the
+             * sense reads low: they're stuck (bus split, nobody bridges), so
+             * the same stuck policy as before engaging, once (the original
+             * fault bits stay; SUP_F_STUCK makes PROBING keep the switches off
+             * and pass to SUP_PASSTHRU). */
+            if (s->coil && in->ign && ((s->fault & SUP_F_STUCK) == 0u) &&
+                ((uint32_t)(now_ms - s->t_state) >= SUP_COIL_ON_MS) &&
                 (coil_class(in->coil_raw) == COIL_LOW)) {
                 s->fault |= SUP_F_STUCK;
+                if (SUP_STUCK_POLICY_PASSTHRU) {
+                    s->fwd_errs = in->fwd_errs;   /* an old overflow mustn't refault the probe */
+                    start_probe(s, now_ms, in);
+                }
             }
             break;
     }

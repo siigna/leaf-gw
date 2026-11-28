@@ -357,6 +357,13 @@ static void test_stuck_policy(void) {
     CHECK(strcmp(log_, "T0PpUft") == 0);
     check_latched();
 
+    /* ignition drops in passthrough: forwarding stops in that pass */
+    reset(1000); q1_short = q2_short = true; run(200, true);
+    EQ(S.st, SUP_PASSTHRU);
+    in.ign = false; run(1, true);
+    EQ(S.st, SUP_FAULT); CHECK((S.fault & SUP_F_IGN) != 0u);
+    CHECK(strcmp(log_, "T0PpUft") == 0);
+
     /* passthrough still faults on the ordinary checks (e.g. TX overflow) */
     reset(1000); q1_short = q2_short = true; run(200, true);
     EQ(S.st, SUP_PASSTHRU);
@@ -372,15 +379,47 @@ static void test_stuck_policy(void) {
 }
 
 static void test_stuck_after_release(void) {
-    /* both FETs short while engaged, then a fault releases: the sense stays low */
+    /* both FETs short while engaged, then a fault releases: the sense stays
+     * low, so the stuck policy runs: probe with the switches off, bypass open
+     * (relays held) -> unmodified passthrough, the original fault kept */
     engage(); q1_short = q2_short = true;
     in.bus_off = true; run(1, true);
-    EQ(S.st, SUP_FAULT); CHECK((S.fault & SUP_F_STUCK) == 0u);
+    EQ(S.st, SUP_FAULT); EQ(S.fault, SUP_F_BUSOFF);
     run(SUP_COIL_ON_MS + 1u, true);
-    CHECK((S.fault & SUP_F_STUCK) != 0u);
+    EQ(S.fault, SUP_F_BUSOFF | SUP_F_STUCK);
+    run(100, true);
+    EQ(S.st, SUP_PASSTHRU);
+    EQ(S.fault, SUP_F_BUSOFF | SUP_F_STUCK);
+    CHECK(strcmp(order(), "T021RPpFfrXtPTpU") == 0);   /* never 'R', never 'F' again */
+    CHECK(hw_f && !hw_sub && hw_x && !hw_r && !hw_armed);
+    CHECK(!sup_heartbeat(&S) && !sup_inline(&S));
+    run(10000, true);
+    EQ(S.st, SUP_PASSTHRU); CHECK(!hw_sub);
+    /* ignition drops (the coil supply goes with it, relays release onto the
+     * rejoined bus): forwarding stops in that pass */
+    in.ign = false; no_supply = true; run(1, true);
+    EQ(S.st, SUP_FAULT); CHECK((S.fault & SUP_F_IGN) != 0u);
+    CHECK(strcmp(order(), "T021RPpFfrXtPTpUft") == 0);
+    check_latched();                             /* once: no second probe */
+
+    /* the original fault was a TX overflow: the probe isn't refaulted by it */
+    engage(); q1_short = q2_short = true;
+    in.fwd_errs++; run(1, true);
+    EQ(S.st, SUP_FAULT);
+    run(100, true);
+    EQ(S.st, SUP_PASSTHRU); EQ(S.fault, SUP_F_FWD | SUP_F_STUCK);
+
+    /* bypass closed (welded) with the switches stuck: stay out, probe once */
+    engage(); q1_short = q2_short = true; welded = true;
+    in.bus_off = true; run(1, true);
+    run(100, true);
+    EQ(S.st, SUP_FAULT); EQ(S.fault, SUP_F_BUSOFF | SUP_F_STUCK | SUP_F_BYPASS);
+    CHECK(strcmp(order(), "T021RPpFfrXtPTpt") == 0);
+    check_latched();
+
     /* a clean release doesn't set it */
     engage(); in.bus_off = true; run(100, true);
-    EQ(S.fault, SUP_F_BUSOFF);
+    EQ(S.fault, SUP_F_BUSOFF); EQ(S.st, SUP_FAULT);
     /* nor does USB-only power after an ignition fault (sense 0 V, meaningless) */
     engage(); in.ign = false; no_supply = true; run(100, true);
     EQ(S.fault, SUP_F_IGN);
