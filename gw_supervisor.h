@@ -29,6 +29,8 @@
 #define SUP_RX_STALE_MS     250u   /* a side silent this long = stalled or dead    */
 #define SUP_KICK_MS         100u   /* WDI edge period; TPS3828-33 timeout >= 0.9 s  */
 #define SUP_IGN_MIN_MV     8000u   /* VIN_PROT below this = ignition off / USB only */
+#define SUP_IGN_DEBOUNCE_MS  20u   /* ignition lost / back only after this long continuously:
+                                      one noisy sample mustn't drop a bridge that can't release */
 
 /* Coil sense (board SPEC "Coil sense"): PB0 counts, 12 bit, 3.3 V ref. */
 #define SUP_COIL_HIGH_RAW  1241u   /* above: > 1.0 V at the pin, coil low side high = released */
@@ -106,6 +108,8 @@ typedef struct {
     bool     kick_armed;   /* WDI driven                              */
     bool     kick_level;
     uint32_t t_kick;       /* last WDI edge                           */
+    uint32_t t_ign_good;   /* last pass ignition read above / below   */
+    uint32_t t_ign_low;    /* SUP_IGN_MIN_MV (debounce)               */
 } sup_t;
 
 /* hardware seam, called only from sup_init / sup_step */

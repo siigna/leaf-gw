@@ -69,7 +69,11 @@ gives `arm-none-eabi-gcc`, scons and pycryptodome):
   `clock_init()` (48 MHz on our crystal); that only matters for its USB soft
   flasher, which we don't use.
 - **Ignition sense** on PA1 (ADC1_IN1), VIN_PROT through 100k / 22k. Below
-  8 V (`SUP_IGN_MIN_MV`) the gateway won't engage, and drops out if engaged. On
+  8 V (`SUP_IGN_MIN_MV`) the gateway won't engage, and drops out if engaged.
+  Both are debounced (`SUP_IGN_DEBOUNCE_MS`, 20 ms, one ADC sample per pass):
+  ignition counts as lost only after reading low continuously for 20 ms (in
+  the pass that crosses it), and engaging needs 20 ms of it continuously above,
+  so one noisy sample can't drop a bridge that can't release. On
   USB power alone VIN_PROT is 0 V, so the board stays in passthrough (and the
   relay coil has no supply there anyway).
 - **Watchdog kick** on PC6 (TPS3828 WDI), **status LED** on PC7. The Ocelot
@@ -94,7 +98,8 @@ gives `arm-none-eabi-gcc`, scons and pycryptodome):
 | `PASSTHRU` (stuck policy) | on | off (but held) | floating | off | **on**, unmodified | **none** | 5 Hz blink |
 | `FAULT` (latched) | standby | off | floating | off | off | **none** | 5 Hz blink |
 
-- `WAIT` → once the transceivers have been up 10 ms, ignition is on, no
+- `WAIT` → once the transceivers have been up 10 ms, ignition has read on
+  for the last 20 ms, no
   controller is bus-off, and both Chassis CAN sides received a frame in the
   last 250 ms: the **coil self-test**, all in one pass, each step one pulse
   with interrupts off (`leaf_gw_coil_pulse`): set the switches, wait 0.4 ms
@@ -166,9 +171,9 @@ joined). Default (`1`): run the probe with both switches still off.
   forwarding onto a joined bus.
 - Bypass closed (released relays) → `FAULT` (`SUP_F_STUCK | SUP_F_BYPASS`):
   stay out, never forward.
-- Ignition sense below 8 V (`SUP_IGN_MIN_MV`, the engage threshold; one ADC
-  sample per pass, no hysteresis or debounce) stops forwarding in that pass,
-  in `PASSTHRU` as everywhere else: losing IGN takes +5V_IGN with it, the held
+- Ignition sense below 8 V (`SUP_IGN_MIN_MV`, the engage threshold) for
+  20 ms continuously (`SUP_IGN_DEBOUNCE_MS`; shorter dips are ignored) stops
+  forwarding in the pass it crosses, in `PASSTHRU` as everywhere else: losing IGN takes +5V_IGN with it, the held
   relays release, and the bypass rejoins the bus.
 - **Residual case:** +5V_IGN lost while IGN stays up (buck failure, open coil
   feed). The relays release onto the rejoined bus, but the coil sense then

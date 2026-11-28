@@ -211,7 +211,7 @@ static void check_fault(uint16_t bit, const char *what) {
 }
 
 static void test_faults(void) {
-    engage(); in.ign = false; run(1, true);        check_fault(SUP_F_IGN, "ignition low");
+    engage(); in.ign = false; run(SUP_IGN_DEBOUNCE_MS, true); check_fault(SUP_F_IGN, "ignition low");
     engage(); in.bus_off = true; run(1, true);     check_fault(SUP_F_BUSOFF, "bus-off");
     engage(); in.fwd_errs++; run(1, true);         check_fault(SUP_F_FWD, "TX queue overflow");
 
@@ -237,7 +237,7 @@ static void test_faults(void) {
     reset(1000);
     for (int _i = 0; _i < 1000 && (S.st != SUP_ENGAGING); _i++) run(1, true);
     run(SUP_COIL_ON_MS, true);
-    in.ign = false; run(1, true);
+    in.bus_off = true; run(1, true);
     CHECK(S.st == SUP_FAULT);
     CHECK(strcmp(order(), "T021RrXt") == 0);
 
@@ -360,7 +360,7 @@ static void test_stuck_policy(void) {
     /* ignition drops in passthrough: forwarding stops in that pass */
     reset(1000); q1_short = q2_short = true; run(200, true);
     EQ(S.st, SUP_PASSTHRU);
-    in.ign = false; run(1, true);
+    in.ign = false; run(SUP_IGN_DEBOUNCE_MS, true);
     EQ(S.st, SUP_FAULT); CHECK((S.fault & SUP_F_IGN) != 0u);
     CHECK(strcmp(log_, "T0PpUft") == 0);
 
@@ -397,7 +397,7 @@ static void test_stuck_after_release(void) {
     EQ(S.st, SUP_PASSTHRU); CHECK(!hw_sub);
     /* ignition drops (the coil supply goes with it, relays release onto the
      * rejoined bus): forwarding stops in that pass */
-    in.ign = false; no_supply = true; run(1, true);
+    in.ign = false; no_supply = true; run(SUP_IGN_DEBOUNCE_MS, true);
     EQ(S.st, SUP_FAULT); CHECK((S.fault & SUP_F_IGN) != 0u);
     CHECK(strcmp(order(), "T021RPpFfrXtPTpUft") == 0);
     check_latched();                             /* once: no second probe */
@@ -423,6 +423,48 @@ static void test_stuck_after_release(void) {
     /* nor does USB-only power after an ignition fault (sense 0 V, meaningless) */
     engage(); in.ign = false; no_supply = true; run(100, true);
     EQ(S.fault, SUP_F_IGN);
+}
+
+/* ignition debounce: lost only after SUP_IGN_DEBOUNCE_MS continuously low,
+ * in the pass it crosses; engaging needs as long continuously high */
+static void check_ign_debounce(const char *what) {
+    printf("  ignition debounce: %s\n", what);
+    sup_state_t st = S.st;
+    size_t n = strlen(order());
+    in.ign = false; run(1, true); in.ign = true; run(100, true);   /* one noisy sample */
+    EQ(S.st, st);
+    for (int b = 0; b < 5; b++) {                                   /* bursts < 20 ms */
+        in.ign = false; run(SUP_IGN_DEBOUNCE_MS - 1u, true); in.ign = true; run(1, true);
+    }
+    EQ(S.st, st); CHECK(strlen(order()) == n);
+    in.ign = false; run(SUP_IGN_DEBOUNCE_MS - 1u, true);
+    EQ(S.st, st); CHECK(hw_f);
+    run(1, true);                                                   /* 20 ms: this pass */
+    EQ(S.st, SUP_FAULT); CHECK((S.fault & SUP_F_IGN) != 0u);
+    CHECK(!hw_f);
+    const char *o = order(), *tail = (st == SUP_ENGAGED) ? "frXt" : "ft";
+    CHECK(strlen(o) == n + strlen(tail) && strcmp(o + n, tail) == 0);   /* forwarding off first */
+}
+
+static void test_ign_debounce(void) {
+    engage();                                    check_ign_debounce("ENGAGED");
+    reset(1000); q1_short = q2_short = true; run(200, true);
+    EQ(S.st, SUP_PASSTHRU);                      check_ign_debounce("PASSTHRU (pre-engage stuck)");
+    engage(); q1_short = q2_short = true; in.bus_off = true; run(1, true); run(100, true);
+    EQ(S.st, SUP_PASSTHRU);                      check_ign_debounce("PASSTHRU (after a release)");
+
+    /* engage gate: one low sample restarts the 20 ms of continuous ignition */
+    reset(1000); run(15, true);
+    EQ(S.st, SUP_WAIT); CHECK(strcmp(log_, "T") == 0);   /* settled, but ignition < 20 ms */
+    in.ign = false; run(1, true); in.ign = true;
+    uint32_t t_low = now_g;
+    for (int i = 0; i < 100 && strlen(log_) == 1u; i++) run(1, true);
+    EQ(now_g - t_low, SUP_IGN_DEBOUNCE_MS);
+    run(200, true); EQ(S.st, SUP_ENGAGED);
+    /* from boot: not before 20 ms of ignition */
+    reset(1000);
+    for (int i = 0; i < 100 && strlen(log_) == 1u; i++) run(1, true);
+    EQ(now_g - 1000u, SUP_IGN_DEBOUNCE_MS);
 }
 
 static void test_ocelot(void) {
@@ -466,6 +508,16 @@ static void test_wrap(void) {
     run(1000, true);                             /* crosses 0 */
     EQ(S.st, SUP_ENGAGED);
     CHECK(max_kick_gap <= SUP_KICK_MS);
+
+    /* a short ignition dip across the wrap isn't a loss; a long one is */
+    reset(0xFFFFFF00u);
+    run(200, true);
+    EQ(S.st, SUP_ENGAGED);
+    while (now_g != 0xFFFFFFF5u) run(1, true);
+    in.ign = false; run(SUP_IGN_DEBOUNCE_MS - 1u, true);   /* crosses 0 */
+    EQ(S.st, SUP_ENGAGED);
+    run(1, true);
+    EQ(S.st, SUP_FAULT); EQ(S.fault, SUP_F_IGN);
 }
 
 static void test_ign_mv(void) {
@@ -487,6 +539,7 @@ int main(void) {
     test_probe();
     test_stuck_policy();
     test_stuck_after_release();
+    test_ign_debounce();
     test_ocelot();
     test_kick_cadence();
     test_wrap();

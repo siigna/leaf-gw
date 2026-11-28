@@ -23,7 +23,7 @@ static bool fresh(bool seen, uint32_t t, uint32_t now_ms) {
 
 static uint16_t faults(const sup_t *s, uint32_t now_ms, const sup_in *in) {
     uint16_t f = 0u;
-    if (!in->ign) { f |= SUP_F_IGN; }
+    if (!in->ign && ((uint32_t)(now_ms - s->t_ign_good) >= SUP_IGN_DEBOUNCE_MS)) { f |= SUP_F_IGN; }
     if (in->bus_off) { f |= SUP_F_BUSOFF; }
     if (!fresh(s->adas_seen, s->t_adas, now_ms) || !fresh(s->car_seen, s->t_car, now_ms)) {
         f |= SUP_F_STALL;
@@ -139,19 +139,23 @@ void sup_init(sup_t *s, uint32_t now_ms, bool coil_sense) {
     s->kick_armed = false;
     s->kick_level = false;
     s->t_kick = now_ms;
+    s->t_ign_good = now_ms;
+    s->t_ign_low = now_ms;   /* engaging needs SUP_IGN_DEBOUNCE_MS of ignition first */
     apply(s, now_ms);
 }
 
 void sup_step(sup_t *s, uint32_t now_ms, const sup_in *in) {
     track(in->adas_rx, now_ms, &s->adas_rx, &s->t_adas, &s->adas_seen);
     track(in->car_rx, now_ms, &s->car_rx, &s->t_car, &s->car_seen);
+    if (in->ign) { s->t_ign_good = now_ms; } else { s->t_ign_low = now_ms; }
     uint16_t f = faults(s, now_ms, in);
     switch (s->st) {
         case SUP_WAIT:
             /* nothing forwards yet, so queue errors (heartbeat) aren't a fault here */
             s->fwd_errs = in->fwd_errs;
             f &= (uint16_t)~SUP_F_FWD;
-            if ((f == 0u) && ((uint32_t)(now_ms - s->t_state) >= SUP_XCVR_SETTLE_MS)) {
+            if ((f == 0u) && ((uint32_t)(now_ms - s->t_state) >= SUP_XCVR_SETTLE_MS) &&
+                ((uint32_t)(now_ms - s->t_ign_low) >= SUP_IGN_DEBOUNCE_MS)) {
                 uint16_t t = s->coil ? self_test(s, now_ms) : 0u;
                 if (t == 0u) {
                     enter(s, SUP_ENGAGING, now_ms);
