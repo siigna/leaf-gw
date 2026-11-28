@@ -56,7 +56,9 @@ HEAD_SEAT = 5.0       # head bearing face above the board top: sets thread engag
 BOSS_D = 5.0          # boss/standoff on the board: the M2 hole footprint's 5 mm keepout circle
 BOSS_TOP_D = CBORE_D + 2 * 1.2   # boss around the counterbore: 1.2 mm wall
 POST_D = 4.0          # corner posts under the board's other two corners (no parts on the bottom)
-POSTS = [(W - 3.0, 3.0), (3.0, H - 3.0)]   # mirror the mounting holes' 3 mm corner offset
+# mirror the mounting holes' 3 mm corner offset; the bottom-left one sits higher,
+# clear of the Tag-Connect guide pins under J4 (board3d.TC_PIN_TAIL)
+POSTS = [(W - 3.0, 3.0), (2.2, H - 6.0)]
 
 # --- openings ------------------------------------------------------------------
 WINDOW_CLEAR = 0.4    # header body to lid window, each side: snug, plus print error

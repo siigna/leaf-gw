@@ -42,7 +42,12 @@ TH_TAIL = 2.0        # any other through-hole pin: assume up to 2 mm below the b
 # look-alike (layout/colors.py), and so do the hulls.
 STAND_INS = __import__("colors").STAND_INS
 F1_H = 2.5           # 1812 PTC (mSMD050-60V); KiCad has no Fuse_1812 model; 1812 PTCs are 0.6-1.8 mm thick
-BOXED = {"SW1", "F1"}
+# J4, the Tag-Connect TC2030-NL pads, has no model and no body: while the case is
+# open for SWD the cable's three guide pins pass through its NPTH holes and stand
+# out under the board (TC2030-IDC-NL drawing: pins for boards up to 1.6 mm;
+# assume 2 mm like any other tail), so the tray must leave room under them.
+TC_PIN_TAIL = 2.0
+BOXED = {"SW1", "F1", "J4"}
 
 _board = None
 
@@ -161,6 +166,11 @@ def solids():
     for ref, x, y, sx, sy in th_pads():
         if ref not in ("J1", "J2"):
             out.append((f"{ref} tail", box(x - sx / 2, y - sy / 2, x + sx / 2, y + sy / 2, -TH_TAIL, 0)))
+    for p in fp("J4").Pads():
+        if p.GetAttribute() == pcbnew.PAD_ATTRIB_NPTH:
+            x, y = to_board(p.GetPosition())
+            r = mm(p.GetDrillSizeX()) / 2
+            out.append(("J4 guide pin", box(x - r, y - r, x + r, y + r, -TC_PIN_TAIL, 0)))
     out.append(("SW1", box(*fab_box("SW1"), t, t + SW1_H)))
     out.append(("F1", box(*fab_box("F1"), t, t + F1_H)))
     return out

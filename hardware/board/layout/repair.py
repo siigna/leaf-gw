@@ -20,6 +20,8 @@ from shapely.ops import unary_union
 import board as B
 
 GRID = 0.05
+SENSE_GAP = 0.35    # mm beyond the clearance between a sense line and an SWD line
+SENSE_KIND = {"IGN_SENSE": "sense", "COIL_SENSE": "sense", "SWDIO": "agg", "SWCLK": "agg", "SWO": "agg"}
 VIA_COST = 3.0      # mm-equivalent
 TURN_COST = 0.2
 LAYERS = (K.F_Cu, K.B_Cu)
@@ -80,16 +82,24 @@ class Grid:
         grow = clear + width / 2 + 0.01
         self.grow = grow
         self.label = {}
+        # sense lines and SWD lines keep SENSE_GAP more apart than the clearance
+        # (checks/layout.py check_sense_runs): cells near each kind, per layer
+        self.near = {k: {lay: np.zeros((self.nx, self.ny), dtype=bool) for lay in LAYERS} for k in SENSE_KIND.values()}
         for lay in LAYERS3:
             lab = np.zeros((self.nx, self.ny), dtype=np.int32)
             items = []
             for fp in b.GetFootprints():
                 for p in fp.Pads():
-                    if p.IsOnLayer(lay):
+                    if p.GetAttribute() == K.PAD_ATTRIB_NPTH:   # a bare hole keeps the hole clearance
+                        hole = Point(_xy(p.GetPosition())).buffer(K.ToMM(p.GetDrillSize().x) / 2)
+                        items.append((-2, hole.buffer(B.JLC["hole_clearance"] - clear)))
+                    elif p.IsOnLayer(lay):
                         items.append((p.GetNetCode() or -2, _poly(p, lay)))
             for t in b.GetTracks():
                 if t.IsOnLayer(lay):
                     items.append((t.GetNetCode() or -2, _poly(t, lay)))
+                    if lay in LAYERS and t.GetNetname() in SENSE_KIND:
+                        self._near(SENSE_KIND[t.GetNetname()], lay, _poly(t, lay))
             for code, g in items:
                 g = g.buffer(grow)
                 if g.is_empty:
@@ -119,15 +129,35 @@ class Grid:
                 holes.append(Point(_xy(t.GetPosition())).buffer(B.JLC["via_drill"] + B.JLC["hole_to_hole"]))
         for fp in b.GetFootprints():   # no via in or touching an SMD pad, its own net's included
             for p in fp.Pads():
-                if p.GetAttribute() == K.PAD_ATTRIB_SMD:
+                if p.GetAttribute() in (K.PAD_ATTRIB_SMD, K.PAD_ATTRIB_CONN):
                     for lay in LAYERS:
                         if p.IsOnLayer(lay):
                             holes.append(_poly(p, lay).buffer(vr + B.VIA_PAD_WEB))
-        keep = unary_union(pair_lines).buffer(B.CAN_W / 2 + B.REF_MARGIN + 0.25 + vr + 0.01) if pair_lines else shapely.Polygon()
+        keep = unary_union(pair_lines).buffer(B.PAIR_W_MAX / 2 + B.REF_MARGIN + 0.25 + vr + 0.01) if pair_lines else shapely.Polygon()
         import routes
         keep_rects = [box(x0, y0, x1, y1).buffer(vr) for x0, y0, x1, y1 in routes.VIA_KEEPOUT]
         self.via_free = ~shapely.contains_xy(unary_union(holes + [keep] + keep_rects), X, Y)
+        # the buck group's courtyards: closed to every net but its own (board.BUCK_NETS)
+        crt = []
+        for fp in b.GetFootprints():
+            if fp.GetReference() in B.BUCK_GROUP:
+                ps = fp.GetCourtyard(K.F_CrtYd)
+                for i in range(ps.OutlineCount()):
+                    o = ps.Outline(i)
+                    crt.append(shapely.Polygon([_xy(o.CPoint(k)) for k in range(o.PointCount())]).buffer(0))
+        self.buck = shapely.contains_xy(unary_union(crt).buffer(grow), X, Y) if crt else np.zeros_like(self.via_free)
+        self.buck_via = shapely.contains_xy(unary_union(crt).buffer(vr + 0.01), X, Y) if crt else np.zeros_like(self.via_free)
         self.via_r = int(math.ceil((vr - width / 2) / GRID))
+
+    def _near(self, kind, lay, g):
+        g = g.buffer(self.grow + SENSE_GAP)
+        x0, y0, x1, y1 = g.bounds
+        i0, j0 = max(0, int(x0 / GRID)), max(0, int(y0 / GRID))
+        i1, j1 = min(self.nx, int(x1 / GRID) + 2), min(self.ny, int(y1 / GRID) + 2)
+        if i1 <= i0 or j1 <= j0:
+            return
+        X, Y = np.meshgrid(np.arange(i0, i1) * GRID, np.arange(j0, j1) * GRID, indexing="ij")
+        self.near[kind][lay][i0:i1, j0:j1] |= shapely.contains_xy(g, X, Y)
 
     def mark(self, code, lay, g, grow):
         g = g.buffer(grow)
@@ -142,12 +172,21 @@ class Grid:
         win[m & (win == 0)] = code
         win[m & (win != code) & (win != 0)] = -1
 
-    def for_net(self, code):
+    def for_net(self, code, net=""):
         free = {lay: (self.label[lay] == 0) | (self.label[lay] == code) for lay in LAYERS3}
+        if net not in B.BUCK_NETS:
+            for lay in LAYERS:
+                free[lay] &= ~self.buck
+        if net in SENSE_KIND:   # a sense line keeps off the SWD lines, and the other way round
+            other = "agg" if SENSE_KIND[net] == "sense" else "sense"
+            for lay in LAYERS:
+                free[lay] &= ~self.near[other][lay]
         from numpy.lib.stride_tricks import sliding_window_view as swv
         r = self.via_r
         both = np.pad(free[K.F_Cu] & free[K.B_Cu] & free[K.In2_Cu], r, constant_values=False)
         via_ok = self.via_free & swv(both, (2 * r + 1, 2 * r + 1)).all(axis=(2, 3))
+        if net not in B.BUCK_NETS:
+            via_ok &= ~self.buck_via
         return free, via_ok
 
 
@@ -257,7 +296,7 @@ def repair(b, add_track, add_via):
         key = round(width, 3)
         if key not in grids:
             grids[key] = Grid(b, width, pair_lines)
-        free, via_ok = grids[key].for_net(b.FindNet(net).GetNetCode())
+        free, via_ok = grids[key].for_net(b.FindNet(net).GetNetCode(), net)
         shape = via_ok.shape
         starts = set().union(*[pad_cells(shape, it, k) for it in a_items for k in (0, 1)])
         goals = set().union(*[pad_cells(shape, it, k) for it in b_items for k in (0, 1)])
@@ -301,7 +340,7 @@ def preroute(b, jobs, add_track, add_via):
         key = round(width, 3)
         if key not in grids:
             grids[key] = Grid(b, width, pair_lines)
-        free, via_ok = grids[key].for_net(b.FindNet(net).GetNetCode())
+        free, via_ok = grids[key].for_net(b.FindNet(net).GetNetCode(), net)
         shape = via_ok.shape
 
         def near(pad):
@@ -342,6 +381,8 @@ def _mark_all(grids, made):
             for lay in LAYERS3:
                 if t.IsOnLayer(lay):
                     gr.mark(t.GetNetCode(), lay, _poly(t, lay), gr.grow)
+                    if lay in LAYERS and t.GetClass() == "PCB_TRACK" and t.GetNetname() in SENSE_KIND:
+                        gr._near(SENSE_KIND[t.GetNetname()], lay, _poly(t, lay))
             if t.GetClass() == "PCB_VIA":
                 if X is None:
                     X, Y = np.meshgrid(np.arange(gr.nx) * GRID, np.arange(gr.ny) * GRID, indexing="ij")

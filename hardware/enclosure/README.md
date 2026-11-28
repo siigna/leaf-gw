@@ -48,7 +48,9 @@ zip-tie ears. The tray is 6.6 mm tall and the lid 12.8 mm. The walls are
 - **Tray.** The board drops in with its headers up and sits 3 mm above the
   floor (the header pins stick out 1.6 mm underneath). It rests on two
   standoffs under the mounting holes H1/H2 and two posts under the other
-  corners. The back is flat, with no holes, so it takes velcro. Two ears on
+  corners; the bottom-left post sits 6 mm up from the corner, so the
+  Tag-Connect cable's guide pins, which stand out under J4's three holes,
+  clear it while the board is in the tray. The back is flat, with no holes, so it takes velcro. Two ears on
   the short ends, flush with the back, each have a 5.5 × 2.2 mm slot for zip
   ties 2.5 to 4.8 mm wide.
 - **Lid.** Its top sits 0.5 mm below the header tops. A window around each
@@ -168,6 +170,7 @@ profile from the bundled BBL tree itself.
    |---|---|
    | lid top below the screw seats (empty lid) | valid solids |
    | floor 1 mm under the board | clearance (J1 tails) |
+   | bottom-left corner post back at (3, 47), under J4's guide holes | clearance (J4 guide pin) |
    | roof dropped onto the relay | clearance (K1) |
    | board edge 0.1 mm from the wall | clearance (board edge) |
    | header window 0.1 mm clear | clearance (J1) |

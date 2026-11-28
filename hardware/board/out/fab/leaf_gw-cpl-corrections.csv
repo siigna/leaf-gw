@@ -33,13 +33,14 @@ C31,C_0603_1608Metric,0,0 0,"two-terminal or symmetric part, no correction; chec
 C32,C_0402_1005Metric,0,0 0,"two-terminal or symmetric part, no correction; check polarity marks in the preview"
 C33,C_0603_1608Metric,0,0 0,"two-terminal or symmetric part, no correction; check polarity marks in the preview"
 C34,C_0402_1005Metric,0,0 0,"two-terminal or symmetric part, no correction; check polarity marks in the preview"
+C35,C_0402_1005Metric,0,0 0,"two-terminal or symmetric part, no correction; check polarity marks in the preview"
 D1,LED_0603_1608Metric,0,0 0,"two-terminal or symmetric part, no correction; check polarity marks in the preview"
 D5,D_SOD-123,0,0 0,"two-terminal or symmetric part, no correction; check polarity marks in the preview"
 D6,D_SMB,0,0 0,"two-terminal or symmetric part, no correction; check polarity marks in the preview"
 D7,D_SMA,0,0 0,"two-terminal or symmetric part, no correction; check polarity marks in the preview"
 D8,D_SMA,0,0 0,"two-terminal or symmetric part, no correction; check polarity marks in the preview"
 D9,D_SOD-123,0,0 0,"two-terminal or symmetric part, no correction; check polarity marks in the preview"
-D10,D_SOD-123,0,0 0,"two-terminal or symmetric part, no correction; check polarity marks in the preview"
+D10,D_SOD-123F,0,0 0,"two-terminal or symmetric part, no correction; check polarity marks in the preview"
 D11,LED_0603_1608Metric,0,0 0,"two-terminal or symmetric part, no correction; check polarity marks in the preview"
 D12,D_SOD-123,0,0 0,"two-terminal or symmetric part, no correction; check polarity marks in the preview"
 D21,SOT-23,180,0 0,kicad-jlcpcb-tools truth.csv: SOT-23 at 0 -> 180 (JLC preview)
@@ -53,6 +54,7 @@ K1,Relay_DPDT_Omron_G6K-2F-Y,270,0 0,"matthewlai/JLCKicadTools cpl_rotations_db.
 K2,Relay_DPDT_Omron_G6K-2F-Y,270,0 0,"matthewlai/JLCKicadTools cpl_rotations_db.csv 270; confirmed for K1 (C2982926) in JLC's placement preview, 2026-11-27"
 L1,L_Sunlord_SWPA4030S,0,0 0,"two-terminal or symmetric part, no correction; check polarity marks in the preview"
 Q1,SOT-23,180,0 0,kicad-jlcpcb-tools truth.csv: SOT-23 at 0 -> 180 (JLC preview)
+Q2,SOT-23,180,0 0,kicad-jlcpcb-tools truth.csv: SOT-23 at 0 -> 180 (JLC preview)
 R1,R_0603_1608Metric,0,0 0,"two-terminal or symmetric part, no correction; check polarity marks in the preview"
 R2,R_0603_1608Metric,0,0 0,"two-terminal or symmetric part, no correction; check polarity marks in the preview"
 R3,R_0603_1608Metric,0,0 0,"two-terminal or symmetric part, no correction; check polarity marks in the preview"
@@ -73,6 +75,12 @@ R17,R_0603_1608Metric,0,0 0,"two-terminal or symmetric part, no correction; chec
 R18,R_0603_1608Metric,0,0 0,"two-terminal or symmetric part, no correction; check polarity marks in the preview"
 R19,R_0603_1608Metric,0,0 0,"two-terminal or symmetric part, no correction; check polarity marks in the preview"
 R20,R_0603_1608Metric,0,0 0,"two-terminal or symmetric part, no correction; check polarity marks in the preview"
+R21,R_0603_1608Metric,0,0 0,"two-terminal or symmetric part, no correction; check polarity marks in the preview"
+R22,R_0603_1608Metric,0,0 0,"two-terminal or symmetric part, no correction; check polarity marks in the preview"
+R23,R_0603_1608Metric,0,0 0,"two-terminal or symmetric part, no correction; check polarity marks in the preview"
+R24,R_0603_1608Metric,0,0 0,"two-terminal or symmetric part, no correction; check polarity marks in the preview"
+R25,R_0603_1608Metric,0,0 0,"two-terminal or symmetric part, no correction; check polarity marks in the preview"
+R26,R_0603_1608Metric,0,0 0,"two-terminal or symmetric part, no correction; check polarity marks in the preview"
 SW1,SW_Push_1P1T_XKB_TS-1187A,0,0 0,"two-terminal or symmetric part, no correction; check polarity marks in the preview"
 U1,LQFP-64_10x10mm_P0.5mm,270,0 0,"matthewlai/JLCKicadTools cpl_rotations_db.csv '^LQFP-' 270; confirmed for U1 (C468260) in JLC's placement preview, 2026-11-27"
 U2,SOIC-8_3.9x4.9mm_P1.27mm,270,0 0,matthewlai/JLCKicadTools cpl_rotations_db.csv '^SOIC-' 270; kicad-jlcpcb-tools jlcfootprint README: SOIC-8 -BL needs 270 (JLC preview)

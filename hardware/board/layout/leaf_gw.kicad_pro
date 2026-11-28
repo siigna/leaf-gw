@@ -267,6 +267,10 @@
       {
         "netclass": "Power",
         "pattern": "RELAY_COIL_LO"
+      },
+      {
+        "netclass": "Power",
+        "pattern": "RELAY_MID"
       }
     ]
   }

@@ -755,8 +755,8 @@ def check_gnd_stitching(bd):
     """No outer-layer GND pour island reaches In1 through fewer than two
     stitches (vias or plated GND pins), and along the board edge, wherever the
     F.Cu and B.Cu pours both leave room for a via within 1.5 mm of the edge
-    inset, a stitch sits within STITCH_REACH (outside the via keepout strip
-    beside J2)."""
+    inset, a stitch sits within STITCH_REACH (outside the via keepouts: the
+    strip beside J2 and the Tag-Connect head)."""
     f = []
     st = [Point(q) for q in gnd_stitches(bd)]
     for lay, name in ((K.F_Cu, "F.Cu"), (K.B_Cu, "B.Cu")):
@@ -771,7 +771,8 @@ def check_gnd_stitching(bd):
                          f"reaches In1 through {n} via(s)")
     # where both pours leave room for a via (its ring plus 0.05 mm inside each fill)
     room = bd.zone_fill("GND", K.F_Cu).intersection(bd.zone_fill("GND", K.B_Cu)).buffer(-0.35)
-    keep = unary_union([box(*k) for k in routes.VIA_KEEPOUT])
+    # no via centre within its radius of a via keepout, as the builder has it
+    keep = unary_union([box(*k).buffer(B.JLC["via_diameter"] / 2) for k in routes.VIA_KEEPOUT])
     ring = box(0, 0, B.W, B.H).buffer(-STITCH_INSET).exterior
     tree = STRtree(st) if st else None
     gaps = []
@@ -808,18 +809,16 @@ def check_12v_off_mcu(bd):
     return f
 
 
-VIA_HOLE_WEB = 0.15   # mm, a via's hole edge to the nearest SMD pad, at least
-
-
 def check_via_pads(bd):
-    """No via in or touching an SMD pad, its own net's included: the via's ring
-    clear of every SMD pad's copper on the outer layers (no overlap, not even
-    touching), so the hole edge keeps at least VIA_HOLE_WEB of copper web."""
+    """No via in, touching or crowding an SMD pad, its own net's included: the
+    via's ring keeps board.VIA_PAD_WEB from every SMD (and Tag-Connect) pad's
+    copper on its outer layers, so the solder-mask web between the tented via
+    and the pad's opening stays at JLC's minimum dam."""
     f = []
     pads = []
     for r, fp in bd.fps.items():
         for p in fp.Pads():
-            if p.GetAttribute() == K.PAD_ATTRIB_SMD:
+            if p.GetAttribute() in (K.PAD_ATTRIB_SMD, K.PAD_ATTRIB_CONN):
                 for lay in (K.F_Cu, K.B_Cu):
                     if p.IsOnLayer(lay):
                         pads.append((f"{r}.{p.GetNumber() or 'pad'}", lay, item_shape(p, lay)))
@@ -827,22 +826,264 @@ def check_via_pads(bd):
     for v in bd.vias():
         c = Point(xy(v.GetPosition()))
         ring = c.buffer(mm(v.GetWidth(K.F_Cu)) / 2, 32)
-        hole = mm(v.GetDrillValue()) / 2
-        for i in tree.query(ring.buffer(VIA_HOLE_WEB + 0.2)):
+        for i in tree.query(ring.buffer(B.VIA_PAD_WEB + 0.1)):
             name, lay, g = pads[i]
             if not v.IsOnLayer(lay):
                 continue
-            web = g.distance(c) - hole
-            if ring.distance(g) <= TOL or web < VIA_HOLE_WEB - TOL:
-                f.append(f"via ({v.GetNetname()}) at ({c.x:.2f}, {c.y:.2f}) touches SMD pad {name} "
-                         f"(hole edge {web:.3f} mm from the pad)")
+            gap = ring.distance(g)
+            if gap <= TOL:
+                f.append(f"via ({v.GetNetname()}) at ({c.x:.2f}, {c.y:.2f}) touches SMD pad {name}")
+            elif gap < B.VIA_PAD_WEB - TOL:
+                f.append(f"via ({v.GetNetname()}) at ({c.x:.2f}, {c.y:.2f}): ring {gap:.3f} mm from SMD pad {name} "
+                         f"(at least {B.VIA_PAD_WEB})")
+    return f
+
+
+def _courtyards(bd, refs):
+    return unary_union([polyset_to_shapely(bd.fps[r].GetCourtyard(K.F_CrtYd)) for r in refs if r in bd.fps])
+
+
+def check_buck_group(bd):
+    """Only the buck's own nets (board.BUCK_NETS) have copper inside the buck
+    group's courtyards (board.BUCK_GROUP), on any layer: pads, tracks, vias and
+    the outer pours (In2's +3V3 plane, a solid plane under everything, aside)."""
+    f = []
+    zone = _courtyards(bd, B.BUCK_GROUP)
+    layers = ((K.F_Cu, "F.Cu"), (K.In1_Cu, "In1.Cu"), (K.In2_Cu, "In2.Cu"), (K.B_Cu, "B.Cu"))
+    for t in bd.pcb.GetTracks():
+        n = t.GetNetname()
+        if n in B.BUCK_NETS:
+            continue
+        for lay, name in layers:
+            if t.IsOnLayer(lay) and item_shape(t, lay).intersection(zone).area > 1e-6:
+                f.append(f"{n} {t.GetClass()[4:].lower()} on {name} at ({xy(t.GetPosition())[0]:.2f}, "
+                         f"{xy(t.GetPosition())[1]:.2f}) inside the buck group")
+                break
+    for r, fp in bd.fps.items():
+        for p in fp.Pads():
+            if p.GetNetname() in B.BUCK_NETS or r in B.BUCK_GROUP:
+                continue
+            for lay, name in layers:
+                if p.IsOnLayer(lay) and p.IsOnCopperLayer() and pad_copper(p, lay).intersection(zone).area > 1e-6:
+                    f.append(f"pad {r}.{p.GetNumber()} ({p.GetNetname() or 'no net'}) on {name} inside the buck group")
+                    break
+    for z in bd.pcb.Zones():
+        if z.GetIsRuleArea() or z.GetNetname() in B.BUCK_NETS:
+            continue
+        for lay, name in ((K.F_Cu, "F.Cu"), (K.In1_Cu, "In1.Cu"), (K.B_Cu, "B.Cu")):
+            if z.IsOnLayer(lay) and polyset_to_shapely(z.GetFilledPolysList(lay)).intersection(zone).area > 1e-6:
+                f.append(f"{z.GetNetname()} zone fill on {name} inside the buck group")
+    return f
+
+
+# The input hot loop: C26 (VIN) -> U7 VIN -> U7 SW -> D8 cathode -> D8 anode (GND) -> C26 GND
+BUCK_LOOP = [("C26", "1"), ("U7", "5"), ("U7", "6"), ("D8", "1"), ("D8", "2"), ("C26", "2")]
+BUCK_LOOP_MAX = 15.0    # mm^2, through the pad centres
+BUCK_GAPS = {(("D8", "1"), ("U7", "6")): 1.6, (("C26", "1"), ("U7", "5")): 1.0}   # pad edge to pad edge, mm
+
+
+def buck_numbers(bd):
+    """(hot-loop area mm^2, {(pad, pad): edge gap mm})."""
+    pts = [xy(bd.pad(*p).GetPosition()) for p in BUCK_LOOP]
+    area = abs(sum(a[0] * c[1] - c[0] * a[1] for a, c in zip(pts, pts[1:] + pts[:1]))) / 2
+    gaps = {k: item_shape(bd.pad(*k[0]), K.F_Cu).distance(item_shape(bd.pad(*k[1]), K.F_Cu)) for k in BUCK_GAPS}
+    return area, gaps
+
+
+def check_buck_loop(bd):
+    """The buck's input hot loop stays small: its pad-centre polygon at most
+    BUCK_LOOP_MAX, D8 beside the SW pin and C26 beside the VIN pin."""
+    f = []
+    area, gaps = buck_numbers(bd)
+    if area > BUCK_LOOP_MAX:
+        f.append(f"buck hot loop C26-VIN-SW-D8-GND is {area:.1f} mm^2 (at most {BUCK_LOOP_MAX})")
+    for (a, c), g in gaps.items():
+        if g > BUCK_GAPS[(a, c)]:
+            f.append(f"buck: {a[0]}.{a[1]} is {g:.2f} mm from {c[0]}.{c[1]} (at most {BUCK_GAPS[(a, c)]})")
+    return f
+
+
+# Decoupling: each supply pin's path to its nearest cap, over F.Cu tracks and,
+# on the plane nets, from via to via through the plane, mm.
+DECOUPLED = {
+    # MCU VBAT, VDDA, VDD x4, VCAP: the caps sit beside the package, through the In2 plane
+    ("U1", "1"): 5.0, ("U1", "13"): 5.0, ("U1", "19"): 5.0, ("U1", "32"): 5.0, ("U1", "48"): 5.0,
+    ("U1", "64"): 5.0, ("U1", "30"): 5.0,
+    # transceivers VCC and VIO, AND gate, watchdog, buck VIN: a direct F.Cu link
+    ("U2", "3"): 3.0, ("U3", "3"): 3.0, ("U4", "3"): 3.0, ("U2", "5"): 3.0, ("U3", "5"): 3.0, ("U4", "5"): 3.0,
+    ("U5", "5"): 3.0, ("U6", "5"): 3.0, ("U7", "5"): 3.0,
+    ("U8", "3"): 2.5, ("U8", "2"): 2.5,       # LDO VIN, VO
+}
+PLANE_NETS = ("GND", "+3V3")
+
+
+def decoupling_paths(bd):
+    """{(ref, pin): (path mm or None, cap pad)} for DECOUPLED."""
+    out = {}
+    graphs = {}
+    for (ref, pin) in DECOUPLED:
+        p = bd.pad(ref, pin)
+        net = p.GetNetname()
+        if net not in graphs:
+            adj = copper_graph(bd, net)
+            vs = [xy(v.GetPosition()) for v in bd.vias(net)]
+            keys = []
+            for q in vs:
+                k = next((n for n in adj if abs(n[0] - q[0]) < 0.002 and abs(n[1] - q[1]) < 0.002), None)
+                if k is None:
+                    k = q
+                    adj[k] = []
+                keys.append(k)
+            if net in PLANE_NETS:
+                for i, a in enumerate(keys):
+                    for c in keys[i + 1:]:
+                        adj[a].append((c, math.dist(a, c)))
+                        adj[c].append((a, math.dist(a, c)))
+            graphs[net] = adj
+        adj = graphs[net]
+        caps = {n: f"{r}.{cp.GetNumber()}" for r, fp in bd.fps.items() if r.startswith("C")
+                for cp in fp.Pads() if cp.GetNetname() == net for n in pad_nodes(adj, cp)}
+        out[(ref, pin)] = nearest(adj, pad_nodes(adj, p), caps)
+    return out
+
+
+def pad_nodes(adj, pad):
+    """Graph nodes on a pad's copper (track ends inside it, wherever the router left them)."""
+    g = item_shape(pad, K.F_Cu if pad.IsOnLayer(K.F_Cu) else K.B_Cu).buffer(0.01)
+    return [n for n in adj if g.contains(Point(n))]
+
+
+def nearest(adj, starts, goals):
+    """(path mm, goal name) from any start node to the nearest goal node, or (None, None)."""
+    import heapq
+    dist = {s: 0.0 for s in starts}
+    pq = [(0.0, s) for s in starts]
+    heapq.heapify(pq)
+    while pq:
+        d, u = heapq.heappop(pq)
+        if u in goals:
+            return d, goals[u]
+        if d > dist.get(u, 1e9):
+            continue
+        for v, w in adj.get(u, []):
+            if d + w < dist.get(v, 1e9):
+                dist[v] = d + w
+                heapq.heappush(pq, (d + w, v))
+    return None, None
+
+
+def check_decoupling(bd):
+    """Each listed supply pin reaches a capacitor of its net within its stated
+    path length (DECOUPLED), and the crystal's nets stay on F.Cu with no via."""
+    f = []
+    for (ref, pin), (d, cap) in decoupling_paths(bd).items():
+        lim = DECOUPLED[(ref, pin)]
+        if d is None:
+            f.append(f"{ref}.{pin}: no copper path to a capacitor of its net")
+        elif d > lim:
+            f.append(f"{ref}.{pin}: nearest capacitor {cap} is {d:.2f} mm away along the copper (at most {lim})")
+    for net in ("HSE_IN", "HSE_OUT"):
+        for v in bd.vias(net):
+            f.append(f"{net}: via at {xy(v.GetPosition())} (the crystal stays on F.Cu)")
+        for t in bd.tracks(net):
+            if t.GetLayer() != K.F_Cu:
+                f.append(f"{net}: track on {t.GetLayerName()} (the crystal stays on F.Cu)")
+    return f
+
+
+# The relays' NO contacts switch the split terminations: each chain, as pad
+# pairs that copper must join (the jumpers in it stay open, see copper safety).
+TERM_CHAINS = {
+    "K1": [(("K1", "24"), ("JP2", "1")), (("JP2", "2"), ("R6", "2")), (("R6", "1"), ("C15", "1")),
+           (("C15", "1"), ("R5", "2")), (("R5", "1"), ("JP1", "2")), (("JP1", "1"), ("K1", "14"))],
+    "K2": [(("K2", "24"), ("JP4", "1")), (("JP4", "2"), ("R8", "2")), (("R8", "1"), ("R7", "2")),
+           (("C18", "1"), ("R7", "2")), (("R7", "1"), ("JP3", "2")), (("JP3", "1"), ("K2", "14"))],
+}
+
+
+def check_termination(bd):
+    """Energized, each relay's NO contacts reach a complete split termination:
+    every link of TERM_CHAINS is continuous copper (the netlist's own checks
+    cover the nets; this covers the copper)."""
+    f = []
+    pads, _ = copper_islands(bd)
+    for relay, chain in TERM_CHAINS.items():
+        for a, c in chain:
+            ia, ic = pads.get(a, set()), pads.get(c, set())
+            if bd.pin_net.get(a) != bd.pin_net.get(c):
+                f.append(f"{relay} termination: {a[0]}.{a[1]} and {c[0]}.{c[1]} are on different nets")
+            elif len(ia) != 1 or ia != ic:
+                f.append(f"{relay} termination: {a[0]}.{a[1]} and {c[0]}.{c[1]} are not joined in copper")
+    return f
+
+
+SENSE_NETS = ("IGN_SENSE", "COIL_SENSE")
+SENSE_AGGRESSORS = ("SWDIO", "SWCLK", "SWO")
+SENSE_PITCH = 0.5      # mm centre to centre: closer than this counts as running alongside
+SENSE_ALONG_MAX = 2.0  # mm of such run, at most
+
+
+def check_sense_runs(bd):
+    """The analog sense lines don't run alongside the SWD lines: at most
+    SENSE_ALONG_MAX of a sense track within SENSE_PITCH of one on its layer."""
+    f = []
+    for net in SENSE_NETS:
+        for agg in SENSE_AGGRESSORS:
+            lines = {}
+            for t in bd.tracks(agg):
+                lines.setdefault(t.GetLayer(), []).append(LineString([xy(t.GetStart()), xy(t.GetEnd())]))
+            lines = {k: unary_union(v) for k, v in lines.items()}
+            run = 0.0
+            for t in bd.tracks(net):
+                g = lines.get(t.GetLayer())
+                if g is None:
+                    continue
+                pts = samples(xy(t.GetStart()), xy(t.GetEnd()), 0.1)
+                step = math.dist(xy(t.GetStart()), xy(t.GetEnd())) / max(1, len(pts) - 1)
+                run += step * sum(1 for q in pts[1:] if g.distance(Point(q)) < SENSE_PITCH)
+            if run > SENSE_ALONG_MAX:
+                f.append(f"{net} runs {run:.1f} mm within {SENSE_PITCH} mm of {agg} (at most {SENSE_ALONG_MAX})")
+    return f
+
+
+TP_LABEL_MARGIN = 0.5   # mm
+
+
+def check_tp_labels(bd):
+    """Each test pad's functional label (placement.LABELS) is nearer its own pad
+    than any other test pad, by TP_LABEL_MARGIN edge to edge and centre to
+    centre, so no label reads as another pad's."""
+    import placement
+    f = []
+    tps = {r: item_shape(bd.pad(r, "1"), K.F_Cu) for r in bd.fps if re.fullmatch(r"TP\d+", r)}
+    texts = {}
+    for who, it in silk_items(bd, K.F_SilkS):
+        if it.GetClass() == "PCB_TEXT":
+            texts.setdefault(it.GetText(), []).append(it)
+    for text, ref, side, _ in placement.LABELS:
+        if ref not in tps or ":" in text:   # "lower: 3V3 GND" names a row, from above it
+            continue
+        items = texts.get(text, [])
+        if len(items) != 1:
+            f.append(f"label {text!r}: {len(items)} on the top silkscreen")
+            continue
+        g = item_shape(items[0], K.F_SilkS)
+        own, c = g.distance(tps[ref]), g.centroid
+        for r, s in tps.items():
+            if r == ref:
+                continue
+            if g.distance(s) < own + TP_LABEL_MARGIN or c.distance(s.centroid) <= c.distance(tps[ref].centroid):
+                f.append(f"label {text!r} ({ref}) is nearer {r} ({g.distance(s):.2f} mm, centre "
+                         f"{c.distance(s.centroid):.2f}) than its own pad allows ({own:.2f} mm + {TP_LABEL_MARGIN}, "
+                         f"centre {c.distance(tps[ref].centroid):.2f})")
     return f
 
 
 CHECKS = [check_parity, check_top_side, check_pairs, check_mismatch, check_reference_plane,
           check_12v_width, check_keepouts, check_copper_safety, check_silk, check_pin_labels, check_in2,
           check_via_pads, check_polarity_marks, check_power_vias, check_gnd_stitching, check_12v_off_mcu,
-          check_switch_node_clear]
+          check_switch_node_clear, check_buck_group, check_buck_loop, check_decoupling, check_termination,
+          check_sense_runs, check_tp_labels]
 
 
 def run(bd):
@@ -850,8 +1091,13 @@ def run(bd):
 
 
 def report(bd):
-    """Numbers worth printing: pair lengths and mismatch."""
+    """Numbers worth printing: pair lengths and mismatch, the buck loop, decoupling."""
     lines = []
+    area, gaps = buck_numbers(bd)
+    lines.append(f"  buck hot loop {area:.1f} mm^2; " + "; ".join(f"{a[0]}.{a[1]}-{c[0]}.{c[1]} {g:.2f} mm"
+                                                              for (a, c), g in gaps.items()))
+    lines.append("  decoupling: " + ", ".join(f"{r}.{p}->{cap} {d:.2f}" if d is not None else f"{r}.{p} none"
+                                              for (r, p), (d, cap) in decoupling_paths(bd).items()))
     for name, rows in pair_lengths(bd).items():
         for term, lp, ln in rows:
             if lp is not None and ln is not None:

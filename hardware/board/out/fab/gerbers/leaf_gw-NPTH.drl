@@ -9,9 +9,11 @@ METRIC
 ; #@! TA.AperFunction,NonPlated,NPTH,ComponentDrill
 T1C0.650
 ; #@! TA.AperFunction,NonPlated,NPTH,ComponentDrill
-T2C1.400
+T2C0.991
 ; #@! TA.AperFunction,NonPlated,NPTH,ComponentDrill
-T3C2.200
+T3C1.400
+; #@! TA.AperFunction,NonPlated,NPTH,ComponentDrill
+T4C2.200
 %
 G90
 G05
@@ -19,9 +21,13 @@ T1
 X148.71Y-143.9
 X154.49Y-143.9
 T2
+X101.96Y-147.6
+X107.04Y-146.584
+X107.04Y-148.616
+T3
 X107.7Y-130.7
 X173.5Y-130.7
-T3
+T4
 X103.0Y-103.0
 X172.0Y-147.0
 M30

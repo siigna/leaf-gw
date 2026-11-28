@@ -284,6 +284,10 @@ def usb(L, pad):
 FANOUT_SIGNALS = {(u, pin) for u in ("U2", "U3", "U4") for pin in ("1", "3", "4", "8")} | {
     ("C13", "1"), ("C16", "1"), ("C19", "1"),   # transceiver VCC decoupling (+5V_SYS)
 }
+# Plane pads that get no via of their own: linked on F.Cu to a pad that has one.
+# C8 sits at the bottom edge, where its own +3V3 via's plane connection was
+# pocketed by the GND vias around it (check_in2).
+FANOUT_SKIP = {("C8", "1")}
 # the MCU's GND pin among them leaves inward on a fixed dog-leg to its via
 # The MCU's top-row pins sit between the package and CAN0: each leaves inward
 # under the body on a fixed fan to its own via (centres >= 0.85 mm apart, 0.2 mm
@@ -295,6 +299,7 @@ MCU_ESCAPES = {
     "60": [(20.25, 27.45), (20.6, 27.75)],     # BOOT0
     "58": [(21.25, 28.6)],                     # CAN2_TX
     "57": [(21.75, 27.4), (22.1, 27.75)],      # CAN2_RX
+    "55": [(22.75, 27.4), (23.1, 27.75)],      # SWO (R26 sits above the row)
 }
 SWDIO_VIA = (28.75, 26.6)    # SWDIO (PA13) sits right above USB D+ at the MCU: up, then down to B.Cu
 
@@ -303,6 +308,11 @@ SWDIO_VIA = (28.75, 26.6)    # SWDIO (PA13) sits right above USB D+ at the MCU: 
 # pins sit between its package and CAN0, so their way out is planned while the
 # board is still open.
 PREROUTE = [
+    # the long ignition sense run first, while the board is emptiest: from the
+    # divider top at the 12 V source to its filter at PA1; the SWD lines routed
+    # after it keep off it (repair.SENSE_GAP), and freerouting gets it with a
+    # wide clearance if this fails (build.SENSE_CLEARANCE)
+    ("IGN_SENSE", ("R17", "2"), ("C34", "1")),
     # (the header pass-throughs are scripted: passthrough() below)
     # the transceivers' STB lines from the MCU's left side, the longest runs
     # (after the MCU's top row they found no way through)
@@ -320,6 +330,20 @@ PREROUTE = [
     # SWCLK, from the MCU's top row across to the SWD pads in the corner: one fresh
     # build left it unrouted on all six freerouting attempts
     ("SWCLK", ("U1", "49"), ("TP2", "1")),
+    # SWO from its escape via under the MCU to the Tag-Connect pads
+    ("SWO", ("U1", "55"), ("J4", "6")),
+    # Q1's gate (boxed in, out on its via beside R11), Q2's gate (out through
+    # J1's pin field) and PC8: long runs across CAN0, planned on the open board
+    ("RELAY_GATE", ("U5", "4"), ("R11", "1")),
+    ("RELAY_EN2", ("U1", "39"), ("R21", "1")),
+    ("RELAY_GATE2", ("Q2", "1"), ("R22", "1")),
+    # the status LED's feed from PC7 (right side) to R4 under the left side, and
+    # the coil sense from its divider under CAN0 to PB0's cap below the MCU
+    ("LED_STATUS", ("U1", "38"), ("R4", "1")),
+    ("COIL_SENSE", ("R24", "1"), ("C35", "1")),
+    # SWDIO after both sense lines, so the grid keeps it off them (freerouting
+    # once ran it 0.37 mm beside COIL_SENSE, inside the sense keepout)
+    ("SWDIO", ("U1", "46"), ("TP1", "1")),
 ]
 
 
@@ -337,7 +361,7 @@ def _vias(pad):
     return out
 
 
-NET_OF_MCU = {"63": "GND", "62": "CAN1_TX", "61": "CAN1_RX", "60": "BOOT0", "58": "CAN2_TX", "57": "CAN2_RX"}
+NET_OF_MCU = {"55": "SWO", "63": "GND", "62": "CAN1_TX", "61": "CAN1_RX", "60": "BOOT0", "58": "CAN2_TX", "57": "CAN2_RX"}
 
 
 # Where a pair may run uncoupled (x0, y0, x1, y1, why), board mm. Everywhere
@@ -368,6 +392,10 @@ UNCOUPLED["CAN1_CAR"] += [(23.0, 15.0, 34.45, 26.3, "relay NC contacts"),
 # (x0, y0, x1, y1), board mm; build.dsn_prepare and repair.Grid honour it.
 _J2 = placement.P["J2"]
 VIA_KEEPOUT = [(_J2[0] + 1.0 + 0.75, _J2[1] - 10.0, B.W, _J2[1] + 10.0)]
+# and none under the Tag-Connect head (its footprint's rule area forbids them):
+# its courtyard, 7 x 4 mm
+_J4 = placement.P["J4"]
+VIA_KEEPOUT.append((_J4[0] - 3.5, _J4[1] - 2.0, _J4[0] + 3.5, _J4[1] + 2.0))
 
 
 # --- the header pass-throughs, scripted -------------------------------------
@@ -421,12 +449,24 @@ def passthrough(pad):
         # it drops to B.Cu on two vias right beside its pad (placement.CAR)
         ("RELAY_COIL_LO", B.POWER_W, "F", [pad("K2", "A2"), K2_COIL_VIAS[0], K2_COIL_VIAS[1]]),
         ("RELAY_COIL_LO", B.POWER_W, "B", [K2_COIL_VIAS[0], K2_COIL_VIAS[1]]),
+        # transceiver 3's VCC is boxed in by the CAN2 lines (F.Cu) and the B.Cu
+        # lanes under them: from its pin between the SOIC's pin rows down to a
+        # via, a short In2 hop under both, and up beside the LDO's input cap
+        ("+5V_SYS", B.POWER_W, "F", [pad("U4", "3"), (U4_VCC_HOP[0][0], pad("U4", "3")[1]), U4_VCC_HOP[0]]),
+        ("+5V_SYS", B.POWER_W, "In2", list(U4_VCC_HOP)),
+        ("+5V_SYS", B.POWER_W, "F", [U4_VCC_HOP[1], (U4_VCC_HOP[1][0], pad("C32", "1")[1]), pad("C32", "1")]),
     ]
     V = [("IGN", (x, 8.4)) for x in IGN_UP + F1_TAP] + [("BUS2_LOOP_15", (6.6, 16.5)),
          ("VIN12_12", (67.2, 18.5)), ("VIN12_10", (67.2, 20.5)),
          ("VIN12_12", (66.35, 18.5)), ("VIN12_10", (66.35, 20.5))]    # two vias on each hop
-    V += [("RELAY_COIL_LO", q) for q in K2_COIL_VIAS]
+    V += [("RELAY_COIL_LO", q) for q in K2_COIL_VIAS] + [("GND", J4_GND_VIA), ("RELAY_GATE", RELAY_GATE_VIA)]
+    V += [("+5V_SYS", q) for q in U4_VCC_HOP]
     return T, V
+
+
+J4_GND_VIA = (8.55, 47.6)    # outside the Tag-Connect head's via-free courtyard
+RELAY_GATE_VIA = (12.75, 23.9)
+U4_VCC_HOP = ((19.6, 7.55), (19.6, 10.0))   # the In2 hop's two vias (2.45 mm, inside board.IN2_HOP_MAX)
 
 
 # IGN's layer changes carry the comma's supply (J1.14 -> J2.14), so each is
@@ -455,6 +495,15 @@ LOCAL_LINKS = [
     ("C18", "1", "R7", "2"), ("R7", "1", "JP3", "2"),
     ("JP6", "2", "R10", "2"),
     ("K1", "A1", "K2", "A1"),    # the coils in parallel: +5V_IGN
+    # the crystal's load caps, on F.Cu at its pads (no via in the oscillator loop)
+    ("Y1", "1", "C10", "1"), ("Y1", "2", "C11", "1"),
+    # the LDO's output and input caps at its pins
+    ("U8", "2", "C33", "1"), ("U8", "3", "C31", "1"),
+    ("Q1", "1", "R11", "1"),     # Q1's gate pull-down
+    ("R22", "1", "R21", "2"),    # Q2's gate: pull-down and series resistor
+    ("R23", "2", "R24", "1"),    # coil sense divider midpoint
+    ("R4", "2", "D1", "2"),      # status LED
+    ("U6", "3", "C8", "1"),      # the 3V3 bulk cap on U6's supply pin and its via (routes.FANOUT_SKIP)
 ]
 
 
@@ -484,6 +533,31 @@ POWER_LINKS = [
     ("+5V_IGN", 0.4, [("TP8", "1"), (33.0, 9.6), ("D9", "2")]),
     ("IGN_FUSED", 0.67, [("D7", "2"), ("F1", "2")]),
     ("IGN_FUSED", 0.67, [("D6", "1"), (56.9, 4.5), ("F1", "2")]),
+    # Q2's drain to Q1's source, between R11's pads (placement.LATE)
+    ("RELAY_MID", 0.4, [("Q2", "3"), (15.05, 24.75), ("Q1", "2")]),
+    # PA1's filter at the pin: out past pin 16 to C34, on to R18 and the clamp D12
+    ("IGN_SENSE", 0.2, [("U1", "15"), (16.25, 44.75), (16.25, 46.78), ("C34", "1")]),
+    ("IGN_SENSE", 0.2, [("C34", "1"), (15.15, 46.4), (12.0, 46.4), ("R18", "1")]),
+    ("IGN_SENSE", 0.2, [(12.0, 46.4), (10.6, 46.4), ("D12", "2")]),
+    ("COIL_SENSE", 0.2, [("U1", "26"), (23.75, 48.6), ("C35", "1")]),   # PB0's 10 nF
+    # VCAP's cap under its pin, its GND pad straight up to the GND pin beside it
+    # (no via fits between the pin row and the cap)
+    # U5's NRST pin is boxed in by its neighbours: out left and down the strip
+    # beside the MCU's pin row to U6's
+    ("NRST", 0.2, [("U5", "2"), (30.3, 42.1), (30.3, 44.85), ("U6", "1")]),
+    ("VCAP_1", 0.25, [("U1", "30"), (25.75, 48.2), (25.35, 48.6), ("C1", "1")]),
+    ("GND", 0.25, [("U1", "31"), ("C1", "2")]),
+    # Q1's gate is boxed in by the CAN1 car pair, R11 and RELAY_MID: down to B.Cu
+    # on a via beside R11
+    ("RELAY_GATE", 0.25, [("R11", "1"), RELAY_GATE_VIA]),
+    # ROM-bootloader pull-ups, straight off their pins
+    ("BL_I2C3_SDA", 0.2, [("U1", "56"), ("R26", "2")]),
+    ("BL_USART1_RX", 0.2, [("U1", "43"), (32.0, 40.25), ("R25", "2")]),
+    # SWDIO from its test pad down between TP4 and TP5 to the Tag-Connect pad:
+    # left to freerouting it hugged the board edge, where the GND stitching goes
+    ("SWDIO", 0.2, [("TP1", "1"), (2.95, 42.55), (2.95, 46.3), ("J4", "2")]),
+    # the Tag-Connect GND pad out between its two right-hand guide holes to its via
+    ("GND", 0.25, [("J4", "5"), (6.4, 47.6), J4_GND_VIA]),
 ]
 
 

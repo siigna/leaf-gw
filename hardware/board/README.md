@@ -113,20 +113,28 @@ It takes about 40 minutes, most of it in the pre-route searches and freerouting.
    USBLC6's VBUS via. It also draws the short local copper that must not be
    left to chance (`LOCAL_LINKS`, `POWER_LINKS`): each transceiver's VCC and
    VIO cap, U5/U6's supply cap, the termination chains off the relays' NO
-   contacts, the two coils in parallel, and the buck's own copper (switch
-   node, hot-loop VIN and GND, bootstrap, feedback and its sense at the output
-   cap, the input protection).
+   contacts, the two coils in parallel, the crystal's load caps, the LDO's
+   input and output caps, Q2's drain to Q1's source, both gate pull-downs, the
+   ignition filter at PA1, PB0's filter cap, the ROM-bootloader pull-ups, and
+   the buck's own copper (switch node, hot-loop VIN and GND, bootstrap,
+   feedback and its sense at the output cap, the input protection).
 4. **Fanout** (`build.fanout`). Each SMD pad on GND or +3V3 gets a via to its
    plane. So does each signal pin the CAN lines close in on (`routes.FANOUT_SIGNALS`).
    A spot is accepted only where the via's In1 antipad stays clear of the GND
-   plane under the pairs, and where its ring keeps `board.VIA_PAD_WEB` from
-   every SMD pad, its own net's included (no via in or touching a pad).
+   plane under the pairs, where its ring keeps `board.VIA_PAD_WEB` (0.1 mm,
+   JLC's minimum mask dam) from every SMD pad, its own net's included, outside
+   the via keepouts, and, unless its net is one of the buck's, outside the buck
+   group's courtyards (`board.BUCK_GROUP`).
 5. **Pre-routes** (`repair.preroute`, list in `routes.PREROUTE`). The
-   transceivers' STB lines and the MCU's top-row CAN pins and BOOT0 are
-   routed first with the
+   transceivers' STB lines, the MCU's top-row CAN pins, BOOT0, SWCLK, SWO,
+   the long IGN_SENSE run (first, on the emptiest board), both coil FET gates
+   and PC8, the status LED feed, the coil sense and SWDIO are routed first with the
    grid router (step 8), while the board is still open. Each search is capped
    (8 M expansions, 900 s, a box 14 mm around its ends) and logs why it gave
-   up; whatever fails is left to freerouting.
+   up; whatever fails is left to freerouting. Like every router here, it
+   keeps other nets out of the buck group, and the grid keeps the sense lines
+   (IGN_SENSE, COIL_SENSE) and the SWD lines 0.35 mm further apart than the
+   clearance (`repair.SENSE_GAP`).
 6. **Silkscreen.** Library silkscreen that would print on a pad or overlap
    other silkscreen is dropped (`silk_cleanup`). Then the logo, the text, the
    back-side pin names and the bench warning go on, and a cathode bar beyond
@@ -140,19 +148,26 @@ It takes about 40 minutes, most of it in the pre-route searches and freerouting.
    too (`routes.VIA_KEEPOUT`: via antipads there pinch the In2 plane). New vias
    use a padstack 0.05 mm wider than the real one, so freerouting's via-to-via
    clearance also keeps 0.5 mm hole to hole; they are shrunk back after the
-   import. The DSN also says `via_at_smd off`, and B.Cu under the buck's
-   switch node and L1 is a keepout (`build.quiet_zone`). freerouting 2.5 then runs single-threaded (`-mt 1`) with a fixed
-   pass count (wall time capped at 900 s), and the SES is imported back.
+   import. The DSN also says `via_at_smd off`, B.Cu under the buck's
+   switch node and L1 is a keepout (`build.quiet_zone`), so is the whole
+   buck group on both outer layers (`build.buck_zone`), and IGN_SENSE gets a
+   class of its own with 0.4 mm clearance, so its long run keeps off other
+   lines (`build.SENSE_CLEARANCE`). freerouting 2.5 then runs single-threaded
+   (`-mt 1`) with a fixed pass count (wall time capped at 900 s), and the SES
+   is imported back. freerouting keeps clearance only to other nets, so a via
+   it puts beside a pad of its own net is moved off to `board.VIA_PAD_WEB`
+   (`build.nudge_vias`).
 8. **Repair.** If freerouting leaves anything open, `repair.py` routes it on a
    0.05 mm grid (A* over F.Cu and B.Cu with vias, capped at 4 M expansions
    and 240 s per search), clear of every other net's copper, of the via
-   keepouts and, for its vias, of every SMD pad. On the committed board freerouting finished everything, so the
+   keepouts, of the buck group and, for its vias, of every SMD pad. On the committed board freerouting finished everything, so the
    repair had nothing to do.
 9. **Clean-up and zones.** Tracks that freerouting necked below the minimum
    are widened back where there is room (`widen_necks`); one that can't be
    widened is taken out and its gap repaired at full width. Every lone via
-   on a 12 V or 5 V net gets a twin 0.85–1.4 mm away, joined on both layers
-   (`twin_power_vias`). The zones go on: In1 solid GND, In2 solid +3V3, and
+   on a 12 V net gets a twin 0.82–1.48 mm away, joined on both layers
+   (`twin_power_vias`; the 5 V rails, VBUS and the coil return carry at most
+   about 0.5 A, within one via). The zones go on: In1 solid GND, In2 solid +3V3, and
    GND pours on F.Cu and B.Cu with thermal reliefs, and are filled. Then
    `stitch_gnd` puts GND vias along the board edge about every 5 mm where
    both pours leave room, gives every outer pour island at least two vias to
@@ -200,7 +215,8 @@ blocks are:
 | middle | K1 on all four CAN1 lines, between the two halves; the ADAS-side termination along its top, off its NO contacts |
 | middle right | K2 on the car-side lines, the car-side termination beside its NO contacts, then the car-side ESD array and transceiver 2 |
 | across | CAN0, straight through |
-| bottom | MCU (crystal and decoupling at its pins), USB-C on the bottom edge with the USBLC6 beside it, relay driver and watchdog, SWD pads, DFU button, ignition sense |
+| between CAN1 car and CAN0, left | the coil FETs Q2 and Q1 side by side (in series, RELAY_MID between them), Q1's gate pull-down R11 between them, the flyback diode D5; just under CAN0 Q2's gate resistors R21/R22 and the coil sense divider R23/R24 |
+| bottom | MCU (crystal and its load caps on F.Cu at its pins, decoupling at its pins, the ignition filter C34/R18/D12 at PA1, PB0's 10 nF, the ROM-bootloader pull-ups R25 at PA10 and R26 above PB4), USB-C on the bottom edge with the USBLC6 beside it, relay driver and watchdog, SWD pads with the Tag-Connect pads J4 under them, DFU button, status LED |
 
 Each CAN tap cluster sits between its own two bus lines, L over the top and H
 underneath. The ESD array (rotation 180, pads 1/2 on its right) faces the
@@ -329,21 +345,42 @@ these class widths keep a necked track at or above 0.127 mm and 0.5 mm.
      header's inner side with its near end 0.15 to 5 mm from the pads;
    - In2: only short hops on the +3V3 plane, which stays one region with no
      neck under 1.0 mm (see "Known limits");
-   - vias and pads: no via ring overlaps or touches any SMD pad, its own net's
-     included, so the hole edge keeps at least 0.15 mm of copper web;
+   - vias and pads: every via ring keeps at least 0.1 mm (`board.VIA_PAD_WEB`,
+     JLC's minimum solder-mask dam) from every SMD and Tag-Connect pad, its
+     own net's included, so no via sits in, touches or crowds a pad;
    - polarity marks: every diode and LED has top silkscreen within 1 mm beyond
      pad 1 (the cathode), across at least half the pad's width;
-   - power vias: every via on a 12 V or 5 V net has a second via of its net
-     within 1.5 mm (the USBLC6's VBUS reference pin, boxed in by the USB pair
-     and carrying no load current, is exempt), and the switch node has none;
+   - power vias: every via on a 12 V net has a second via of its net within
+     1.5 mm, and the switch node has none;
    - GND stitching: every F.Cu or B.Cu GND pour island reaches In1 through at
      least two vias or plated GND pins, and along the board edge (1 mm in),
      wherever both pours leave room for a via, one sits within 3.5 mm
-     (except the via keepout strip beside J2);
+     (except within a via radius of the via keepouts: the strip beside J2
+     and the Tag-Connect head);
    - 12 V off the MCU: no VIN_PROT or IGN_FUSED copper within 3 mm of U1's
      courtyard;
    - switch node: nothing but GND on B.Cu under the buck's switch node and
-     L1 (0.3 mm around), and no other net on F.Cu inside L1's courtyard.
+     L1 (0.3 mm around), and no other net on F.Cu inside L1's courtyard;
+   - buck group: inside the courtyards of `board.BUCK_GROUP`, on any layer,
+     only the buck's nets (BUCK_SW, BUCK_FB, BUCK_CB, BUCK_SHDN, VIN_PROT,
+     +5V_IGN, GND) have copper: pads, tracks, vias and pours (In2's +3V3
+     plane aside);
+   - buck hot loop: the C26–VIN–SW–D8–GND pad-centre polygon at most
+     15 mm², D8's cathode at most 1.6 mm from the SW pin and C26 at most
+     1.0 mm from the VIN pin (pad edge to pad edge);
+   - decoupling: each listed supply pin reaches a capacitor of its net
+     within a stated copper path (tracks, and via to via through the plane on
+     +3V3): U1's VBAT, VDDA, VDD and VCAP 5 mm; U2–U4 VCC and VIO, U5, U6 and
+     U7 VIN 3 mm; U8 VIN and VO 2.5 mm. The crystal's nets have no via and no
+     copper off F.Cu;
+   - termination: each link of the two relays' NO-contact termination chains
+     (NO → jumper → 60.4 Ω → midpoint and its 4.7 nF → 60.4 Ω → jumper → NO)
+     is continuous copper, so energized, the termination is there;
+   - sense lines: IGN_SENSE and COIL_SENSE run at most 2 mm within 0.5 mm
+     (centre to centre) of SWDIO, SWCLK or SWO on their layer;
+   - test pad labels: every test pad's label is nearer its own pad than any
+     other test pad, by 0.5 mm edge to edge and centre to centre (the build
+     places them under the same rule).
 5. **Mutation tests** (`checks/test_layout_mutations.py`). Each test loads the
    real board, breaks it in memory and asserts that its check fails for the
    intended reason:
@@ -373,15 +410,21 @@ these class widths keep a necked track at or above 0.127 mm and 0.5 mm.
    | a 0.1 mm line added to the logo | silkscreen (line width) |
    | a J2 pin label moved 1 mm off its row | pin labels |
    | a relay K2 COM track removed | copper safety (K2) |
-   | a GND fanout via moved onto C26's pad / its ring 0.2 mm into the pad | vias and pads |
+   | a GND fanout via moved onto C26's pad / its ring 0.2 mm into the pad / 0.06 mm off it | vias and pads |
    | D6's cathode mark removed | polarity marks |
-   | a +5V_IGN via's twin removed | power vias |
+   | an IGN via's twin removed | power vias |
    | a via on the switch node | power vias |
    | one of the two vias of a GND pour island removed | GND stitching (island) |
    | the GND vias along the middle of the top edge removed | GND stitching (edge) |
    | a VIN_PROT track across the MCU | 12 V off the MCU |
    | an IGN_SENSE track on B.Cu under L1 | switch node |
    | a 10 mm SWDIO track on In2, In2 split, In2 neck | In2 |
+   | a CAN3_TX track on B.Cu across C28 | buck group |
+   | C26 moved 3 mm out / D8 moved 1 mm off the SW pin | buck hot loop |
+   | C33 moved 6 mm from the LDO / a via on HSE_OUT | decoupling |
+   | K2's NO_B link to JP4 removed | termination |
+   | a SWDIO track 0.32 mm beside IGN_SENSE's longest run | sense lines |
+   | the "5V SYS" label moved next to TP7 | test pad labels |
    | a CAN0_H stub run into CAN0_L, saved and run through `kicad-cli pcb drc` | DRC |
 
    The unmutated board must pass every check.
@@ -429,7 +472,7 @@ After editing `placement.py` or `routes.py`, look at the mismatch report that
 **Assembly:** PCBA on the top side, Standard (not Economic). The board has
 through-hole headers and extended parts. Upload:
 
-- `out/fab/leaf_gw-bom.csv` as the BOM. All 37 lines have LCSC numbers.
+- `out/fab/leaf_gw-bom.csv` as the BOM. All 39 lines have LCSC numbers.
 - `out/fab/leaf_gw-cpl.csv` as the CPL. Mid X/Y are in mm from the board's
   bottom-left corner, all parts on the top.
 
@@ -453,17 +496,30 @@ part of the safety design, so state it on the drawing.
 
 - **Routing is complete.** The committed board is a fresh `build.py` output
   (no hand edits): DRC 0 errors, 0 warnings, 0 unconnected, and every layout
-  check and mutation test passes. The pre-order review revision was validated by two fresh
-  `check_layout.sh --rebuild` runs on 2026-11-27, both valid on the first
-  routing attempt; an earlier pair had one run leave SWCLK unrouted on all six
-  attempts, so SWCLK is now pre-routed (`routes.PREROUTE`).
+  check and mutation test passes. The second-coil-FET revision was validated
+  by two fresh `check_layout.sh --rebuild` runs on 2026-11-28, both valid on
+  the first routing attempt. Getting there took pre-routes for the nets the
+  new parts boxed in (both FET gates, PC8, the status LED feed, the coil
+  sense, IGN_SENSE, and SWDIO, which freerouting once ran beside COIL_SENSE), scripted escapes for the pads with no way out (U5's
+  NRST, VCAP, Q1's gate via, transceiver 3's VCC on a 2.45 mm In2 hop under
+  the CAN2 lines and the B.Cu lanes), and C8 sharing U6's +3V3 via
+  (`routes.FANOUT_SKIP`): its own via at the bottom edge was pocketed by the
+  GND vias around it, under `check_in2`'s 1 mm neck.
+- **IGN_SENSE is long.** It runs about 60 mm from the divider top at the
+  12 V source to its filter at PA1, pre-routed first, on B.Cu for most of the
+  way, with two vias, and at least 0.85 mm (centre to centre) from every SWD
+  line on its layer. Once pre-routed, freerouting sees it (and COIL_SENSE) as
+  a 0.4 mm keepout, like the pairs. Only
+  the divided, high-impedance side is long; the 100 nF and the clamp sit at
+  the pin.
 - **The buck's output loop closes through the pour.** The output caps' GND
   sits about 12 mm from D8's anode, on the far side of the group (see
   "Placement"); the return runs in the F.Cu pour and the In1 plane 0.2 mm
   below. The input hot loop, the one with the fast edges, is 10.3 mm².
-- **USBLC6 VBUS has one via.** U9's VBUS pin is the clamp's reference and
-  carries no load current; it is boxed in by the USB pair, so its single via
-  is exempt from the twin-via rule. The load path from J3 to D10 has twins.
+- **Twin vias are for the 12 V nets only.** IGN carries the comma's own
+  supply (amps), where one 0.3 mm via is the weak link; the 5 V rails, VBUS
+  and the coil return carry at most about 0.5 A, within one via, so
+  `check_power_vias` doesn't ask them for a twin.
 
 - **CAN1 ADAS pair is never coupled.** It runs from J1's pins around
   transceiver 1 to the relay's COM contacts. All of that is header breakout,
@@ -543,8 +599,8 @@ numbers. The drawing is Molex-proprietary and is not in the repo.
 
 ## Part choices
 
-All 38 BOM lines are JLCPCB-assemblable: 20 basic, 1 preferred extended, 17
-extended. `out/parts.csv` has the lot, with stock as of 2026-11-27.
+All 39 BOM lines are JLCPCB-assemblable: 20 basic, 1 preferred extended, 18
+extended. `out/parts.csv` has the lot, with stock as of 2026-11-28.
 
 | block | part | LCSC | note |
 |---|---|---|---|
@@ -586,5 +642,6 @@ system memory.
 - **Ignition sense**: 100k / 22k from the protected IGN rail, 100 nF, and a
   1N4148W clamp to 3V3 (12 V in gives 2.16 V on PA1, 3.3 V at 18.3 V). The
   100k sits at the 12 V source by the buck, so only the divided IGN_SENSE
-  runs to the MCU.
+  runs to the MCU; the 100 nF, the 22k and the clamp sit at PA1, so the
+  filter is at the pin and the long run is the divided, high-impedance side.
 - **No `.kicad_sch`**, so phase 2's ERC is SKiDL's, not `kicad-cli sch erc`.

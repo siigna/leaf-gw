@@ -323,12 +323,18 @@ Entering ROM DFU: see "ROM bootloader (DFU)" under MCU.
   anode, the inductor beside the diode, the feedback divider at the FB pin
   sensing at an output cap. Nothing but GND on B.Cu under the switch node and
   the inductor.
-- The ignition divider's top resistor sits at the 12 V source; no VIN_PROT or
-  IGN_FUSED copper within 3 mm of the MCU.
-- Each transceiver's VIO cap, U5/U6's supply cap and VCAP's cap within about
-  2 mm of their pin.
-- No via in or touching an SMD pad. Every via on a 12 V or 5 V net has a
-  twin within 1.5 mm. GND stitching along the board edge about every 5 mm,
+- The buck group's courtyards carry no copper but the buck's own nets (SW,
+  FB, CB, SHDN, VIN_PROT, +5V_IGN, GND), on any layer; its input hot loop
+  (C26, VIN, SW, D8, GND) stays under 15 mm².
+- The ignition divider's top resistor sits at the 12 V source, its filter
+  cap, bottom resistor and clamp at PA1; the long IGN_SENSE run keeps off the
+  SWD lines. No VIN_PROT or IGN_FUSED copper within 3 mm of the MCU.
+- Every listed supply pin reaches its decoupling cap within a stated copper
+  path (MCU 5 mm through the plane, transceivers, U5/U6 and the buck's VIN
+  3 mm, the LDO's VIN and VO 2.5 mm); the crystal and its load caps stay on
+  F.Cu with no via.
+- No via in, touching or within 0.1 mm of an SMD pad (JLC's mask dam). Every
+  via on a 12 V net has a twin within 1.5 mm. GND stitching along the board edge about every 5 mm,
   and every outer GND pour island reaches the GND plane through two vias or
   more. Every diode and LED keeps a cathode mark on the silkscreen.
 - Pass-throughs scripted, not autorouted: every non-CAN pass-through runs on
@@ -413,8 +419,11 @@ all pass before any order:
 4. **Layout checks** (script, PCB-based): differential pairs routed as pairs
    with length mismatch under 1 mm, no CAN or USB pair crossing a plane split,
    12 V track widths, every part on the top side for single-sided assembly,
-   no via in a pad, twin vias on supply layer changes, GND stitching, cathode
-   marks, 12 V kept off the MCU, nothing under the buck's switch node.
+   no via in or crowding a pad, twin vias on 12 V layer changes, GND
+   stitching, cathode marks, 12 V kept off the MCU, nothing under the buck's
+   switch node, only the buck's nets in its group, its hot loop, decoupling
+   paths, the relays' termination chains in copper, the sense lines off the
+   SWD lines, and test pad labels nearest their own pads.
 5. **Fab outputs:** gerbers, drill, JLCPCB BOM and pick-and-place generated from
    the PCB, every BOM line with an LCSC number.
 6. **Renders** of both sides, so a person (or I) can at least look at it.

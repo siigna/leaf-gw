@@ -224,6 +224,69 @@ class Mutations(unittest.TestCase):
             v.SetPosition(pt(x + 0.45 + 0.3 - 0.2, y))
         self.bites(L.check_via_pads, m, "touches SMD pad C26.2")
 
+    def test_via_ring_near_pad(self):
+        def m(bd):
+            p = bd.pad("C26", "2")   # 0603 pad, 0.9 mm wide: ring 0.06 mm off its edge
+            x, y = L.xy(p.GetPosition())
+            v = next(v for v in bd.vias("GND") if v.IsLocked())
+            v.SetPosition(pt(x + 0.45 + 0.3 + 0.06, y))
+        self.bites(L.check_via_pads, m, "mm from SMD pad C26.2")
+
+    # buck group, hot loop
+    def test_track_through_buck_group(self):
+        def m(bd):
+            x, y = L.xy(bd.pad("C28", "1").GetPosition())
+            add_track(bd, "CAN3_TX", pt(x, y - 3), pt(x, y + 3), 0.2, K.B_Cu)
+        self.bites(L.check_buck_group, m, "CAN3_TX track on B.Cu")
+
+    def test_buck_loop_grown(self):
+        self.bites(L.check_buck_loop, lambda bd: bd.fps["C26"].Move(K.VECTOR2I(mm(3), 0)), "hot loop")
+
+    def test_buck_diode_off_sw(self):
+        self.bites(L.check_buck_loop, lambda bd: bd.fps["D8"].Move(K.VECTOR2I(0, mm(-1))), "D8.1 is")
+
+    # decoupling, crystal
+    def test_ldo_cap_moved_away(self):
+        self.bites(L.check_decoupling, lambda bd: bd.fps["C33"].Move(K.VECTOR2I(mm(-6), 0)), "U8.2")
+
+    def test_crystal_via(self):
+        def m(bd):
+            v = K.PCB_VIA(bd.pcb)
+            KEEP.append(v)
+            v.thisown = False
+            v.SetPosition(bd.pad("C11", "1").GetPosition())
+            v.SetWidth(mm(0.6))
+            v.SetDrill(mm(0.3))
+            v.SetNet(bd.pcb.FindNet("HSE_OUT"))
+            bd.pcb.Add(v)
+        self.bites(L.check_decoupling, m, "HSE_OUT: via")
+
+    # termination chains
+    def test_k2_termination_cut(self):
+        def m(bd):
+            for t in bd.tracks("K2_NO_B"):
+                t.Move(K.VECTOR2I(mm(200), 0))
+        self.bites(L.check_termination, m, "K2 termination: K2.24 and JP4.1 are not joined")
+
+    # sense lines
+    def test_ign_sense_beside_swdio(self):
+        def m(bd):
+            t = longest(bd, "IGN_SENSE")
+            a, c = L.xy(t.GetStart()), L.xy(t.GetEnd())
+            dx, dy = c[0] - a[0], c[1] - a[1]
+            n = L.math.hypot(dx, dy)
+            o = (-dy / n * 0.32, dx / n * 0.32)
+            add_track(bd, "SWDIO", pt(a[0] + o[0], a[1] + o[1]), pt(c[0] + o[0], c[1] + o[1]), 0.17, t.GetLayer())
+        self.bites(L.check_sense_runs, m, "IGN_SENSE runs")
+
+    # test pad labels
+    def test_tp_label_by_another_pad(self):
+        def m(bd):
+            t = next(d for d in bd.pcb.GetDrawings() if d.GetClass() == "PCB_TEXT" and d.GetText() == "5V SYS")
+            x, y = L.xy(bd.pad("TP7", "1").GetPosition())
+            t.SetPosition(pt(x, y + 1.6))
+        self.bites(L.check_tp_labels, m, "nearer TP7")
+
     # polarity marks
     def test_cathode_mark_removed(self):
         def m(bd):

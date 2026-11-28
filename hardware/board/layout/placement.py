@@ -82,7 +82,7 @@ P = {
     "C3": (14.7, 32.77, 90),      # VDDA pin 13
     "C9": (13.4, 34.0, 90),      # VDDA bulk
     "C4": (19.73, 38.6, 0),       # VDD pin 19
-    "C1": (24.525, 38.6, 180),   # VCAP pin 30, pad 1 right under the pin
+    "C1": (24.525, 38.6, 0),     # VCAP pin 30: pad 1 left of it, pad 2 (GND) under GND pin 31
     "C5": (27.0, 38.6, 0),       # VDD pin 32
     "C6": (29.3, 25.3, 90),      # VDD pin 48
     "C8": (32.6, 38.7, 0),      # 3V3 bulk
@@ -258,7 +258,7 @@ POWER = {
     "TP10": (49.5, 2.6, 0),      # GND, by the buck
     "TP8": (31.95, 9.9, 0),      # +5V_IGN
     "D9": (35.7, 9.6, 180),      # 5 V OR-ing
-    "TP9": (40.4, 10.87, 0),     # +5V_SYS
+    "TP9": (39.6, 10.87, 0),     # +5V_SYS; its label goes right of it, clearly nearer it than TP7
     "U8": (13.9, 10.75, 0),
     "C33": (10.8, 11.0, 90),
     "C31": (16.8, 10.75, 90),
@@ -269,6 +269,41 @@ POWER = {
     "C22": (35.02, 41.6, 270),
     "C23": (35.02, 45.3, 270),
 }
+# Added with the second coil FET, the coil sense, the ROM-bootloader pull-ups and
+# the Tag-Connect pads (and the ignition filter moved to its pin), in board mm.
+LATE = {
+    # Q2 in series below Q1, beside it in the strip between the CAN1 car pair
+    # and CAN0, right of J1's courtyard; R11 (Q1's gate pull-down) stands
+    # between them and RELAY_MID passes between its pads. Q1 and D5 moved right
+    # for them. Q2's gate leaves left through J1's pin field; its series
+    # resistor and pull-down sit just under CAN0 (no room above it).
+    "Q2": (11.22, 24.75, 0),
+    "R11": (13.95, 24.75, 270),
+    "Q1": (16.9, 24.75, 0),
+    "D5": (21.3, 24.8, 0),
+    "R22": (11.6, 28.6, 180),    # RELAY_GATE2 pull-down
+    "R21": (14.6, 28.6, 180),    # PC8 series
+    # coil sense divider under CAN0, below K1's coil via; the 10 nF at PB0
+    "R23": (26.2, 28.6, 0),
+    "R24": (29.2, 28.6, 0),
+    "C35": (23.0, 49.1, 180),
+    # ROM-bootloader pull-ups: PB4's above the B.Cu bundle, straight up from
+    # its pin (no via fits between the bundle and the pin row); PA10's right of
+    # the right row under the USB pair
+    "R26": (23.25, 30.0, 270),
+    "R25": (34.3, 39.55, 180),
+    # ignition sense filter at PA1 (pin 15): C34 just below the left pin row,
+    # R18 and the clamp D12 left of it under the crystal
+    "C34": (15.62, 46.3, 90),
+    "R18": (12.0, 45.1, 90),
+    "D12": (10.0, 45.5, 270),
+    # the status LED and its resistor, stacked flat at the bottom edge
+    "R4": (13.5, 47.5, 0),
+    "D1": (14.0, 49.0, 0),
+    # Tag-Connect TC2030-NL below the SWD test pads (pads + 3 NPTH, bare)
+    "J4": (4.5, 47.6, 0),
+}
 P.update(CAR)
 P.update(ADAS_TERM)
 P.update(POWER)
+P.update(LATE)

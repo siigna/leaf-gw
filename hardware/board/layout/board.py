@@ -99,6 +99,10 @@ LAYER_ROLES = {"F.Cu": "signal", "In1.Cu": "GND", "In2.Cu": "+3V3", "B.Cu": "sig
 CAN_W, CAN_GAP = impedance.CAN["w"], impedance.CAN["s"]
 USB_W, USB_GAP = impedance.USB["w"], impedance.USB["s"]
 
+# the widest pair track: via keepouts around the pairs use it, so the USB pair's
+# reference plane gets the same margin as the CAN pairs'
+PAIR_W_MAX = max(CAN_W, USB_W)
+
 PAIRS = {  # name: (P net, N net, class)
     "CAN0": ("CAN0_H", "CAN0_L", "CAN"),
     "CAN1_ADAS": ("CAN1_ADAS_H", "CAN1_ADAS_L", "CAN"),
@@ -123,7 +127,7 @@ NET_CLASSES = {
     "CAN": (CAN_W, 0.15, [n for p in PAIRS.values() if p[2] == "CAN" for n in p[:2]]),
     "USB": (USB_W, 0.15, ["USB_DP", "USB_DM"]),
     "12V": (V12_CLASS_W, 0.15, ["IGN", "IGN_FUSED", "VIN_PROT", "VIN12_10", "VIN12_12"]),
-    "Power": (POWER_W, 0.15, ["GND", "+3V3", "+5V_SYS", "+5V_IGN", "VBUS", "BUCK_SW", "RELAY_COIL_LO"]),
+    "Power": (POWER_W, 0.15, ["GND", "+3V3", "+5V_SYS", "+5V_IGN", "VBUS", "BUCK_SW", "RELAY_COIL_LO", "RELAY_MID"]),
 }
 
 
@@ -165,10 +169,18 @@ IN2_NECK_MIN = 1.0
 V3V3_LOAD = 0.150   # A, SPEC "Power": about 150 mA board total, an upper bound for 3V3
 INNER_CU = 0.0152   # mm, JLC04161H-7628 inner copper
 
-# A via's ring keeps this much copper web from any SMD pad, its own net's
-# included (no via in or touching a pad: solder wicks down an open via, and a
-# ring merged into a pad changes its paste and its shape)
-VIA_PAD_WEB = 0.05
+# A via's ring keeps this much from any SMD pad, its own net's included: no via
+# in or touching a pad (solder wicks down an open via, and a ring merged into a
+# pad changes its paste and its shape), and the solder-mask web between the
+# tented via and the pad's opening stays at JLC's minimum dam (JLC mask_dam_min)
+VIA_PAD_WEB = 0.1
+
+# The buck group (placement.POWER): its own copper is all scripted
+# (routes.POWER_LINKS) or fanout, and no other net's copper may enter its parts'
+# courtyards on any layer (In2's +3V3 plane excepted). R13, the SHDN pull-up,
+# sits below the group on the B.Cu IGN lane and is not part of it.
+BUCK_GROUP = ("U7", "D8", "L1", "C24", "C25", "C26", "C27", "C28", "C29", "C30", "R14", "R15")
+BUCK_NETS = ("BUCK_SW", "BUCK_FB", "BUCK_CB", "BUCK_SHDN", "VIN_PROT", "+5V_IGN", "GND")
 
 # Nothing but GND runs on B.Cu under the buck's switch node and inductor,
 # within this of their copper and courtyard

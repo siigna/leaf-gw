@@ -367,17 +367,15 @@ def quiet_zone(b):
     return unary_union(g).buffer(B.SW_QUIET)
 
 
-BUCK_GROUP = ("U7", "D8", "L1", "C24", "C25", "C26", "C27", "C28", "C29", "C30", "R13", "R14", "R15")
-
-
 def buck_zone(b):
-    """The buck group's courtyards: all its copper is scripted (routes.POWER_LINKS)
-    or fanout, so the routers stay out; +5V_IGN leaves through TP8."""
+    """The buck group's courtyards (board.BUCK_GROUP): all its copper is scripted
+    (routes.POWER_LINKS) or fanout, so every router keeps other nets out
+    (checks/layout.py check_buck_group); +5V_IGN leaves through TP8."""
     from shapely.ops import unary_union
-    return unary_union([courtyard(fp, K.F_CrtYd) for fp in b.GetFootprints() if fp.GetReference() in BUCK_GROUP])
+    return unary_union([courtyard(fp, K.F_CrtYd) for fp in b.GetFootprints() if fp.GetReference() in B.BUCK_GROUP])
 
 
-def dsn_prepare(text, quiet=None, closed=None):
+def dsn_prepare(text, quiet=None, closed=None, done=()):
     """Make the DSN say what we mean:
       - In1/In2 are planes: power layers, reached by vias, never routed on;
       - the differential pairs are finished: their nets leave the network (so
@@ -390,7 +388,9 @@ def dsn_prepare(text, quiet=None, closed=None):
     text, n = re.subn(r"\n  \(structure\n", "\n  (structure\n    (control (via_at_smd off))\n", text, count=1)
     if n != 1:
         raise SystemExit("DSN: no structure section")
-    pair_nets = {net for p, q, _ in B.PAIRS.values() for net in (p, q)} | set(PLANE_NETS)
+    # done: sense nets the pre-route finished; like the pairs they leave the
+    # network, and their wires become keepouts SENSE_CLEARANCE wide
+    pair_nets = {net for p, q, _ in B.PAIRS.values() for net in (p, q)} | set(PLANE_NETS) | set(done)
     keep = []
     from shapely.geometry import Point
     from shapely.ops import unary_union
@@ -403,14 +403,15 @@ def dsn_prepare(text, quiet=None, closed=None):
             continue
         pts = [(int(coords[i]), int(coords[i + 1])) for i in range(0, len(coords), 2)]
         from shapely.geometry import LineString
-        g = LineString(pts).buffer(width / 2 + 150, cap_style="round", quad_segs=4)
+        grow = SENSE_CLEARANCE[net] * 1000 if net in done else 150
+        g = LineString(pts).buffer(width / 2 + grow, cap_style="round", quad_segs=4)
         ring = " ".join(f"{int(round(x))} {int(round(y))}" for x, y in g.exterior.coords)
         keep.append(f'    (keepout "" (polygon {layer} 0 {ring}))\n')
-        if net not in PLANE_NETS:
+        if net not in PLANE_NETS and net not in done:
             # no via near a pair: its In1 antipad would open the GND plane under it
             # (checks/layout.py wants In1 solid for 2 x prepreg beyond the track edge).
             # Our own fixed vias (fanout, VBUS) are cut out so they don't read as violations.
-            r = (B.CAN_W / 2 + B.REF_MARGIN + 0.25) * 1000
+            r = (B.PAIR_W_MAX / 2 + B.REF_MARGIN + 0.25) * 1000
             g = LineString(pts).buffer(r, cap_style="round", quad_segs=4).difference(fixed_vias)
             if g.is_empty:
                 continue
@@ -437,6 +438,20 @@ def dsn_prepare(text, quiet=None, closed=None):
         toks = m.group(2).split()
         return m.group(1) + " ".join(t for t in toks if t not in pair_nets) + "\n"
     text = re.sub(r"(\(class \S+ )([^(]*)", strip_class, text)
+    # analog sense lines get a wider berth from everything freerouting adds
+    # (checks/layout.py check_sense_runs); DSN only, the DRC keeps 0.15
+    for net, cl in SENSE_CLEARANCE.items():
+        if net in done:
+            continue
+        text, k = re.subn(r"(\(class \S+ [^(]*?)(?<=\s)" + re.escape(net) + r"(?=\s)", r"\1", text, count=1)
+        if k != 1:
+            raise SystemExit(f"DSN: {net} is in no class")
+        w = int(round(B.SIGNAL_CLASS_W * 1000))
+        block = (f'    (class sense_{net} {net}\n(circuit\n        (use_via "{ROUTE_VIA}")\n      )\n'
+                 f"      (rule\n        (width {w})\n        (clearance {int(cl * 1000)})\n      )\n    )\n")
+        text, k = re.subn(r"\n  \)\n  \(wiring", "\n" + block + "  )\n  (wiring", text, count=1)
+        if k != 1:
+            raise SystemExit("DSN: no network/wiring boundary")
     for x0, y0, x1, y1 in routes.VIA_KEEPOUT:
         ring = " ".join(f"{int(round((B.ORIGIN[0] + x) * 1000))} {int(round(-(B.ORIGIN[1] + y) * 1000))}"
                         for x, y in ((x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)))
@@ -472,6 +487,17 @@ def dsn_prepare(text, quiet=None, closed=None):
 
 
 ROUTE_VIA = "Via_route_700:300_um"
+# freerouting clearance (mm) around these nets' new copper: the long IGN_SENSE
+# runs stay off the SWD lines and the rest (checks/layout.py check_sense_runs)
+SENSE_CLEARANCE = {"IGN_SENSE": 0.4, "COIL_SENSE": 0.4}
+
+
+def finished_sense(b):
+    """The SENSE_CLEARANCE nets the pre-route left in one piece (freerouting would
+    otherwise add a second, redundant run of its own)."""
+    import repair
+    open_nets = {net for net, _, _ in repair.open_pairs(b)}
+    return [n for n in SENSE_CLEARANCE if n not in open_nets]
 
 
 def autoroute(b, work, passes):
@@ -479,8 +505,13 @@ def autoroute(b, work, passes):
     dsn, ses = os.path.join(work, "leaf_gw.dsn"), os.path.join(work, "leaf_gw.ses")
     if not K.ExportSpecctraDSN(b, dsn):
         raise SystemExit("DSN export failed")
+    done = finished_sense(b)
+    # their copper, in case the SES import drops a net it doesn't route
+    keep = [(t.GetClass(), t.GetNetname(), to_board(t.GetStart()), to_board(t.GetEnd()), K.ToMM(t.GetWidth()),
+             t.GetLayer()) for t in b.GetTracks() if t.GetNetname() in done]
+    print(f"  finished before freerouting: {done}")
     with open(dsn) as fh:
-        text = dsn_prepare(fh.read(), quiet_zone(b), buck_zone(b))
+        text = dsn_prepare(fh.read(), quiet_zone(b), buck_zone(b), done)
     with open(dsn, "w") as fh:
         fh.write(text)
     cmd = ["freerouting", "-de", dsn, "-do", ses, "-mp", str(passes), "-mt", "1", "--gui.enabled=false"]
@@ -492,10 +523,89 @@ def autoroute(b, work, passes):
         raise SystemExit("freerouting failed")
     if not K.ImportSpecctraSES(b, ses):
         raise SystemExit("SES import failed")
+    nets = {ni.GetNetname(): ni for ni in b.GetNetsByName().values()}
+    for net in done:
+        if not any(t.GetNetname() == net for t in b.GetTracks()):
+            for cls, n, a, c, w, lay in keep:
+                if cls == "PCB_VIA":
+                    v = K.PCB_VIA(b)
+                    v.SetPosition(pt(*a))
+                    v.SetWidth(mm(B.JLC["via_diameter"]))
+                    v.SetDrill(mm(B.JLC["via_drill"]))
+                    v.SetNet(nets[n])
+                    v.SetLocked(True)
+                    b.Add(v)
+                else:
+                    add_track(b, nets, n, w, a, c, lay)
     for v in b.GetTracks():
         if v.GetClass() == "PCB_VIA" and not v.IsLocked():
             v.SetWidth(mm(B.JLC["via_diameter"]))
             v.SetDrill(mm(B.JLC["via_drill"]))
+    moved, stuck = nudge_vias(b)
+    print(f"  freerouting vias moved off SMD pads: {moved}" + (f"; no room for {stuck}" if stuck else ""))
+
+
+def nudge_vias(b):
+    """freerouting keeps clearance to other nets only, so a via of its own may
+    end up closer than board.VIA_PAD_WEB to an SMD pad of its net. Move each
+    such via straight away from the pad until it clears, with the ends of its
+    tracks, if that keeps every clearance; returns (moved, [left as they were])."""
+    import math
+    from shapely.geometry import LineString, Point
+    web, r, clear = B.VIA_PAD_WEB + 0.005, B.JLC["via_diameter"] / 2, B.NET_CLASSES["Default"][1] + 0.005
+    pads = [(p.GetNetname(), poly_of(p, K.F_Cu if p.IsOnLayer(K.F_Cu) else K.B_Cu)) for fp in b.GetFootprints()
+            for p in fp.Pads() if p.GetAttribute() in (K.PAD_ATTRIB_SMD, K.PAD_ATTRIB_CONN)]
+    copper = {lay: [(p.GetNetname(), poly_of(p, lay)) for fp in b.GetFootprints() for p in fp.Pads() if p.IsOnLayer(lay)]
+              for lay in (K.F_Cu, K.B_Cu)}
+    tracks = list(b.GetTracks())
+    holes = [(to_board(p.GetPosition()), K.ToMM(p.GetDrillSize().x) / 2) for fp in b.GetFootprints() for p in fp.Pads()
+             if p.GetDrillSize().x]
+    moved, stuck = 0, []
+    for v in tracks:
+        if v.GetClass() != "PCB_VIA" or v.IsLocked():
+            continue
+        net, q = v.GetNetname(), to_board(v.GetPosition())
+        close = [g for _, g in pads if g.distance(Point(q)) < r + web]
+        if not close:
+            continue
+        g = min(close, key=lambda g: g.distance(Point(q)))
+        from shapely.ops import nearest_points
+        e = nearest_points(g, Point(q))[0]
+        d = math.dist(q, (e.x, e.y))
+        if d < 1e-6:
+            stuck.append(f"{net} at {q}")
+            continue
+        k = (r + web - d + 0.005) / d
+        n = (round(q[0] + (q[0] - e.x) * k, 4), round(q[1] + (q[1] - e.y) * k, 4))
+        att = [t for t in tracks if t.GetClass() == "PCB_TRACK" and t.GetNetname() == net
+               and min(math.dist(q, to_board(t.GetStart())), math.dist(q, to_board(t.GetEnd()))) < 0.005]
+        ok = all(o.distance(Point(n)) >= r + web for _, o in pads)
+        ok = ok and all(math.dist(n, c) >= rr + B.JLC["via_drill"] / 2 + B.JLC["hole_to_hole"] for c, rr in holes)
+        ok = ok and all(math.dist(n, to_board(o.GetPosition())) >= B.JLC["via_drill"] + B.JLC["hole_to_hole"]
+                        for o in tracks if o.GetClass() == "PCB_VIA" and o is not v)
+        for lay in (K.F_Cu, K.B_Cu):
+            if not ok:
+                break
+            mine = [Point(n).buffer(r)]
+            for t in att:
+                if t.GetLayer() == lay:
+                    a, c = to_board(t.GetStart()), to_board(t.GetEnd())
+                    far = c if math.dist(q, a) < 0.005 else a
+                    mine.append(LineString([n, far]).buffer(K.ToMM(t.GetWidth()) / 2))
+            others = [g2 for nn, g2 in copper[lay] if nn != net]
+            others += [poly_of(t, lay) for t in tracks if t.GetNetname() != net and t.IsOnLayer(lay)]
+            ok = all(m.distance(o) >= clear for m in mine for o in others)
+        if not ok:
+            stuck.append(f"{net} at {q}")
+            continue
+        for t in att:
+            if math.dist(q, to_board(t.GetStart())) < 0.005:
+                t.SetStart(pt(*n))
+            else:
+                t.SetEnd(pt(*n))
+        v.SetPosition(pt(*n))
+        moved += 1
+    return moved, stuck
 
 
 # --- after routing: twin vias on power layer changes, GND stitching ----------
@@ -523,7 +633,7 @@ class ViaSpots:
                 for lay in self.items:
                     if p.IsOnLayer(lay):
                         self.items[lay].append((poly_of(p, lay), p.GetNetname()))
-                if p.GetAttribute() == K.PAD_ATTRIB_SMD:
+                if p.GetAttribute() in (K.PAD_ATTRIB_SMD, K.PAD_ATTRIB_CONN):
                     smd.append(poly_of(p, K.F_Cu if p.IsOnLayer(K.F_Cu) else K.B_Cu))
                 elif p.GetDrillSize().x:
                     self.holes.append((to_board(p.GetPosition()), K.ToMM(p.GetDrillSize().x) / 2))
@@ -541,6 +651,7 @@ class ViaSpots:
         self.edge = box(0, 0, B.W, B.H).buffer(-(B.JLC["copper_edge"] + self.r))
         self.keep = unary_union([box(*k).buffer(self.r) for k in routes.VIA_KEEPOUT])
         self.quiet = quiet_zone(b)   # under the switch node and L1: GND only on B.Cu
+        self.buck = buck_zone(b)     # the buck group: its own nets only
         self.added = []   # (layer, geom, net)
         self.Point, self.LineString = Point, LineString
 
@@ -557,11 +668,13 @@ class ViaSpots:
         v = self.Point(q)
         if not self.edge.contains(v) or self.keep.contains(v) or self.smd.distance(v) < self.r + B.VIA_PAD_WEB:
             return False
-        if net != "GND" and self.pairs.distance(v) < B.CAN_W / 2 + B.REF_MARGIN + self.r + 0.3:
+        if net != "GND" and self.pairs.distance(v) < B.PAIR_W_MAX / 2 + B.REF_MARGIN + self.r + 0.3:
             return False
         if any(math.dist(q, c) < rr + B.JLC["via_drill"] / 2 + B.JLC["hole_to_hole"] + 0.02 for c, rr in self.holes):
             return False
         disc = v.buffer(self.r)
+        if net not in B.BUCK_NETS and (disc.intersects(self.buck) or any(g.intersects(self.buck) for _, g in links)):
+            return False
         if net != "GND" and (disc.intersects(self.quiet) or any(lay == K.B_Cu and g.intersects(self.quiet) for lay, g in links)):
             return False
         return all(self._free(lay, disc, net) for lay in self.items) and all(self._free(lay, g, net) for lay, g in links)
@@ -635,6 +748,7 @@ def twin_power_vias(b, nets):
 
 
 STITCH_PITCH = 5.0    # mm along the board edge
+STITCH_OFF_3V3 = 1.8  # mm from any +3V3 via
 STITCH_INSET = 1.0    # mm in from the edge
 
 
@@ -649,6 +763,12 @@ def stitch_gnd(b, nets):
     from shapely.ops import unary_union
     spots = ViaSpots(b)
     r = spots.r + 0.05
+    import math
+    # a GND via's In2 antipad next to a +3V3 via pinches that via's plane
+    # connection (check_in2): stitching keeps STITCH_OFF_3V3 from them
+    v33 = [to_board(t.GetPosition()) for t in b.GetTracks() if t.GetClass() == "PCB_VIA" and t.GetNetname() == "+3V3"]
+    _ok = spots.ok
+    spots.ok = lambda c, net, links=(): all(math.dist(c, p) >= STITCH_OFF_3V3 for p in v33) and _ok(c, net, links)
 
     def fill_of(lay):
         return unary_union([polyset(z.GetFilledPolysList(lay)) for z in b.Zones()
@@ -989,6 +1109,9 @@ def labels(b):
             if not c.is_empty:
                 g.append(c.buffer(LABEL_CLEAR))
         avoid[layer] = unary_union(g)
+    # a test pad's label must sit nearer its own pad than any other test pad
+    # (checks/layout.py check_tp_labels)
+    tps = {r: poly_of(next(iter(fp.Pads())), K.F_Cu) for r, fp in fps.items() if re.fullmatch(r"TP\d+", r)}
     missing = []
     for text, ref, side, size in placement.LABELS:
         layer = K.F_SilkS if side == "top" else K.B_SilkS
@@ -1008,6 +1131,9 @@ def labels(b):
         for (x, y), rot, just in spots:
             t = silk_text(b, text, x, y, size, 0.7 * size, layer, rot, just)
             g = poly_of(t, layer)
+            if ref in tps and ":" not in text and not tp_label_clear(g, ref, tps):
+                b.Delete(t)
+                continue
             if inside.contains(g) and not g.intersects(avoid[layer]):
                 avoid[layer] = avoid[layer].union(g.buffer(LABEL_CLEAR))
                 break
@@ -1020,6 +1146,19 @@ def labels(b):
             print(msg)
         else:
             raise SystemExit(msg)
+
+
+TP_LABEL_MARGIN = 0.5   # mm: a test pad's label is this much nearer its own pad than any other
+
+
+def tp_label_clear(g, ref, tps):
+    """A test pad label reads as its own pad's: nearer it than any other test pad,
+    edge to edge by TP_LABEL_MARGIN and centre to centre (checks/layout.py check_tp_labels)."""
+    d = {r: g.distance(s) for r, s in tps.items()}
+    c = g.centroid
+    others = [r for r in tps if r != ref]
+    return (all(d[r] >= d[ref] + TP_LABEL_MARGIN for r in others)
+            and all(c.distance(tps[r].centroid) > c.distance(tps[ref].centroid) for r in others))
 
 
 def courtyard(fp, layer):
@@ -1089,10 +1228,13 @@ def fanout(b, fps, nets):
         if d.GetLayer() == K.Edge_Cuts:
             pass
     pair_u = unary_union(pair_lines)
+    buck = buck_zone(b)   # other nets' vias and stubs stay out of the buck group
     # no via in or touching any SMD pad, its own net's included (board.VIA_PAD_WEB)
     smd_u = unary_union([poly_of(p, K.F_Cu) for fp in fps.values() for p in fp.Pads()
-                         if p.GetAttribute() == K.PAD_ATTRIB_SMD and p.IsOnLayer(K.F_Cu)])
-    edge = __import__("shapely.geometry", fromlist=["box"]).box(0, 0, B.W, B.H).buffer(-(B.JLC["copper_edge"] + via_r))
+                         if p.GetAttribute() in (K.PAD_ATTRIB_SMD, K.PAD_ATTRIB_CONN) and p.IsOnLayer(K.F_Cu)])
+    from shapely.geometry import box
+    edge = box(0, 0, B.W, B.H).buffer(-(B.JLC["copper_edge"] + via_r))
+    edge = edge.difference(unary_union([box(*k).buffer(via_r) for k in routes.VIA_KEEPOUT]))
     vias = [(Point(to_board(t.GetPosition())), t.GetNetname()) for t in b.GetTracks() if t.GetClass() == "PCB_VIA"]
     added = []  # (geom, net) copper placed by this pass
     tree_geoms = [g for g, _ in obst]
@@ -1106,6 +1248,8 @@ def fanout(b, fps, nets):
         return 0.32 if net not in PLANE_NETS and other in finished else 0.16
 
     def free(geom, net):
+        if net not in B.BUCK_NETS and geom.intersects(buck):
+            return False
         for i in tree.query(geom.buffer(0.32)):
             g, n = obst[i]
             if n.startswith("pad:"):
@@ -1124,8 +1268,9 @@ def fanout(b, fps, nets):
     # signal pins first (they have nowhere else to go), then ICs before passives
     todo = [(ref, p) for ref in sorted(fps, key=lambda r: (-len(fps[r].Pads()), natural(r)))
             for p in sorted(fps[ref].Pads(), key=lambda q: (q.GetNetname() in PLANE_NETS, q.GetNumber()))
-            if p.GetAttribute() == K.PAD_ATTRIB_SMD
-            and (p.GetNetname() in PLANE_NETS or (ref, p.GetNumber()) in routes.FANOUT_SIGNALS)]
+            if p.GetAttribute() in (K.PAD_ATTRIB_SMD, K.PAD_ATTRIB_CONN)   # CONN: the Tag-Connect pads
+            and (p.GetNetname() in PLANE_NETS or (ref, p.GetNumber()) in routes.FANOUT_SIGNALS)
+            and (ref, p.GetNumber()) not in routes.FANOUT_SKIP]
     todo.sort(key=lambda rp: rp[1].GetNetname() in PLANE_NETS)   # stable: keeps the order within each group
     for rnd in (0, 1):
       failed = []
@@ -1165,7 +1310,7 @@ def fanout(b, fps, nets):
                         vd = v.buffer(via_r)
                         if not edge.contains(v) or vd.intersects(pad_g) or smd_u.distance(v) < via_r + B.VIA_PAD_WEB:
                             continue
-                        if net != "GND" and pair_u.distance(v) < B.CAN_W / 2 + B.REF_MARGIN + via_r + 0.25 + 0.05:
+                        if net != "GND" and pair_u.distance(v) < B.PAIR_W_MAX / 2 + B.REF_MARGIN + via_r + 0.25 + 0.05:
                             continue   # its In1 antipad would open a void under a pair
                         if any(v.distance(w) < B.JLC["via_drill"] + B.JLC["hole_to_hole"] + 0.05 for w, _ in vias):
                             continue
@@ -1211,7 +1356,7 @@ def fanout(b, fps, nets):
     for ref, p in todo:
         q = to_board(p.GetPosition())
         cands = sorted((math.dist(q, to_board(o.GetPosition())), r2, o) for r2, f2 in fps.items() if r2 != ref
-                       for o in f2.Pads() if o.GetNetname() == p.GetNetname() and o.GetAttribute() == K.PAD_ATTRIB_SMD)
+                       for o in f2.Pads() if o.GetNetname() == p.GetNetname() and o.GetAttribute() in (K.PAD_ATTRIB_SMD, K.PAD_ATTRIB_CONN))
         for d, r2, o in cands:
             if d > 2.5 or (r2, o) in todo:
                 continue
@@ -1543,6 +1688,8 @@ if __name__ == "__main__":
             subprocess.run(args, check=True)
             bad = validate(B.PCB)
             print(f"route attempt {attempt}: {'valid' if not bad else '; '.join(bad)}")
+            if bad:
+                shutil.copy(B.PCB, f"{B.PCB}.attempt{attempt}")   # dev: what failed, for a look
             if not bad:
                 os.remove(placed)
                 break

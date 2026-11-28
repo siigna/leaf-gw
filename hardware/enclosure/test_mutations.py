@@ -45,6 +45,8 @@ def usb_moved(_orig=C.usb):
 MUTATIONS = [
     # (description, case attributes, function: built parts -> parts, check, expected text)
     ("floor 1 mm under the board", {"Z_FLOOR": -(1.0 + C.FLOOR)}, None, K.clearance, "hits J1 tails"),
+    ("corner post back under J4's guide holes", {"POSTS": [(C.W - 3.0, 3.0), (3.0, C.H - 3.0)]}, None, K.clearance,
+     "J4 guide pin"),
     ("lid top below the screw heads (empty lid)", {"Z_TOP": C.Z_TOP - 6.5}, None, K.valid, "lid"),
     ("roof dropped onto the relay", {"Z_TOP": C.Z_TOP - 4.5}, None, K.clearance, "hits K1"),
     ("board edge 0.1 mm from the wall", {"CLEAR_EDGE": 0.1}, None, K.clearance, "board edge"),
