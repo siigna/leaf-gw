@@ -32,6 +32,9 @@ def make():
         "CAN1_STB", "CAN2_STB", "CAN3_STB", "WDT_KICK", "LED_STATUS", "LED_STATUS_A",
         # relay + gating
         "RELAY_EN", "RELAY_GATE", "RELAY_COIL_LO",
+        "RELAY_EN2", "RELAY_GATE2", "RELAY_MID", "COIL_SENSE",
+        # SWO, ROM-bootloader pull-ups
+        "SWO", "BL_USART1_RX", "BL_I2C3_SDA",
         # relay NO contacts -> switched CAN1 termination (K1 ADAS side, K2 car side)
         "K1_NO_A", "K1_NO_B", "K2_NO_A", "K2_NO_B",
         # USB

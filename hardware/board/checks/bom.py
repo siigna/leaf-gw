@@ -4,7 +4,7 @@
 
 BOM: every assembled part has an LCSC number, designators are unique, and the
 JLCPCB CSV lists exactly the netlist's assembled parts. Parts left off the BOM
-must be bare copper (test pads, solder jumpers) and say why.
+must be bare copper (test pads, solder jumpers, Tag-Connect pads) and say why.
 Footprints: every footprint exists (KiCad library or ../footprints) and has a
 pad for every pin the netlist connects.
 """
@@ -19,7 +19,7 @@ from netlist import Netlist
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PROJECT_LIBS = {"leaf_gw": os.path.join(HERE, "..", "footprints", "leaf_gw.pretty")}
-BARE_COPPER = ("TestPoint:", "Jumper:")
+BARE_COPPER = ("TestPoint:", "Jumper:", "Connector:Tag-Connect_")
 
 
 def read_bom(path):

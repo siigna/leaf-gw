@@ -1,7 +1,8 @@
 """STM32F413RGT6 (SPEC.md "MCU"), pins as the Ocelot gateway
 (RetroPilot firmware/boards/gateway.h): CAN1 PB8/PB9, CAN2 PB5/PB6,
 CAN3 PA8/PA15, standby PC1/PC13/PA0, IGN PA1, relay PB12. Our picks:
-watchdog kick PC6, status LED PC7.
+watchdog kick PC6, status LED PC7, second relay switch PC8, coil sense PB0,
+SWO PB3. None of PC8/PB0/PB3 is a ROM bootloader pin (AN2606 Rev 71 table 88).
 """
 
 from skidl import Net
@@ -14,10 +15,11 @@ SIGNALS = {
     "PB5": "CAN2_RX", "PB6": "CAN2_TX",
     "PA8": "CAN3_RX", "PA15": "CAN3_TX",
     "PC1": "CAN1_STB", "PC13": "CAN2_STB", "PA0": "CAN3_STB",
-    "PA1": "IGN_SENSE", "PB12": "RELAY_EN",
+    "PA1": "IGN_SENSE", "PB12": "RELAY_EN", "PC8": "RELAY_EN2", "PB0": "COIL_SENSE",
     "PC6": "WDT_KICK", "PC7": "LED_STATUS",
     "PA11": "USB_DM", "PA12": "USB_DP",
-    "PA13": "SWDIO", "PA14": "SWCLK",
+    "PA13": "SWDIO", "PA14": "SWCLK", "PB3": "SWO",
+    "PA10": "BL_USART1_RX", "PB4": "BL_I2C3_SDA",
     "PH0": "HSE_IN", "PH1": "HSE_OUT",
     "PB2": "BOOT1",
 }
@@ -93,3 +95,22 @@ def build(n):
         if pin.name.startswith("P") and pin.name not in used:
             nc(pin, "spare GPIO")
 
+
+def build_boot_and_tc2030(n):
+    """Bootloader pull-ups and the TC2030 pads; built last (see board.py)."""
+    # ROM bootloader (AN2606 Rev 71 sec. 4.3, table 88): it scans USART1 RX (PA10, no pull)
+    # and I2C3 (SCL = PA8 = CAN3_RX, which toggles with V-CAN; SDA = PB4, no pull) before
+    # USB. Hold both RX/SDA high so noise can't select them and stall DFU.
+    for ref, net in (("R25", n.BL_USART1_RX), ("R26", n.BL_I2C3_SDA)):
+        r = part("R_10k", ref=ref)
+        r[1] += n.P3V3
+        r[2] += net
+
+    # Tag-Connect TC2030-NL (ARM Cortex pinout), bare pads beside TP1-TP5
+    tc = nobom("TC2030", "SWD", ref="J4")
+    tc[1] += n.P3V3
+    tc[2] += n.SWDIO
+    tc[3] += n.NRST
+    tc[4] += n.SWCLK
+    tc[5] += n.GND
+    tc[6] += n.SWO

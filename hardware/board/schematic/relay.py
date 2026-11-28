@@ -3,15 +3,17 @@
 K1 de-energized: each pole's NC contact joins the ADAS-side and car-side
 Chassis CAN line (pole A = H, pole B = L), so the car runs stock. The coil is
 energized only while RELAY_EN (PB12) is high AND the watchdog's RESET output
-(on NRST) is high. Omron G6K-2F-Y terminals (en-g6k.pdf p.6): 1 coil+, 8 coil-,
-3/6 COM, 2/7 NC, 4/5 NO; KiCad's symbol/footprint call them A1, A2, 11/21,
-12/22, 14/24.
+(on NRST) is high (Q1), and RELAY_EN2 (PC8) is high (Q2, in series with Q1).
+Omron G6K-2F-Y terminals (en-g6k.pdf p.6): 1 coil+, 8 coil-, 3/6 COM, 2/7 NC,
+4/5 NO; KiCad's symbol/footprint call them A1, A2, 11/21, 12/22, 14/24.
 
 The NO contacts switch the CAN1 split terminations (can.py): K1's put the
 ADAS-side termination on CAN1_ADAS, and K2, a second G6K-2F-Y with its coil in
 parallel with K1's, puts the car-side one on CAN1_CAR. De-energized, both
 terminations hang off open contacts and the joined bus sees neither.
 """
+
+from skidl import Pin
 
 from nets import nc
 from parts import part
@@ -44,9 +46,11 @@ def build(n):
     flyback["K"] += n.P5V_IGN
     flyback["A"] += n.RELAY_COIL_LO
 
+    # two low-side switches in series: either one off releases both relays, so
+    # one shorted FET can't hold them (Q1 gated by U5, Q2 by RELAY_EN2 alone)
     q = part("NMOS", ref="Q1")
     q["D"] += n.RELAY_COIL_LO
-    q["S"] += n.GND
+    q["S"] += n.RELAY_MID
     q["G"] += n.RELAY_GATE
     r = part("R_100k")  # gate pull-down: off while the AND gate is unpowered
     r[1] += n.RELAY_GATE
@@ -71,6 +75,7 @@ def build(n):
     # SWD reset-halt) disables the timer (SLVS165O 7.3.4), so the board can be
     # flashed; PB12's pull-down keeps the relay off in those states.
     wdt = part("WDT", ref="U6")
+    wdt[1].func = Pin.types.OPENCOLL  # TPS3828: open-drain RESET (the TPS3823 symbol says push-pull)
     wdt[1] += n.NRST
     wdt["GND"] += n.GND
     wdt[3] += n.P3V3        # MR unused: tie to VDD (pin table)
@@ -78,4 +83,32 @@ def build(n):
     wdt[5] += n.P3V3
     c = part("C_100n")
     c[1] += n.P3V3
+    c[2] += n.GND
+
+
+def build_second_switch(n):
+    """Q2 (in series with Q1, gated by RELAY_EN2 alone) and the coil sense.
+    board.py builds this last so the earlier blocks keep their designators."""
+    q2 = part("NMOS", ref="Q2")
+    q2["D"] += n.RELAY_MID
+    q2["S"] += n.GND
+    q2["G"] += n.RELAY_GATE2
+    r = part("R_1k", ref="R21")  # series: edge rate / ESD into PC8
+    r[1] += n.RELAY_EN2
+    r[2] += n.RELAY_GATE2
+    r = part("R_100k", ref="R22")  # Q2 gate pull-down: PC8 floats in reset / ROM DFU / unprogrammed
+    r[1] += n.RELAY_GATE2
+    r[2] += n.GND
+
+    # coil sense: RELAY_COIL_LO (~5 V released, ~0 V energized) to PB0 / ADC1_IN8.
+    # 22k/10k: 5.54 V -> 1.73 V, the 6.4 V flyback peak -> 2.0 V; 6.9 kohm source,
+    # 10 nF: 69 us, fast enough for a 0.5 ms single-FET test pulse
+    r = part("R_22k", ref="R23")
+    r[1] += n.RELAY_COIL_LO
+    r[2] += n.COIL_SENSE
+    r = part("R_10k", ref="R24")
+    r[1] += n.COIL_SENSE
+    r[2] += n.GND
+    c = part("C_10n", ref="C35")
+    c[1] += n.COIL_SENSE
     c[2] += n.GND

@@ -60,8 +60,10 @@ def build(n):
         cap(key, n.P5V_IGN, n.GND)
 
     # diode-OR: IGN-derived 5 V and USB VBUS feed the logic rail
-    for src in (n.P5V_IGN, n.VBUS):
-        d = part("D_B5819W")
+    # VBUS gets the low-VF part so +5V_SYS on USB alone stays near 4.5 V; the buck side
+    # keeps the B5819W: its lower reverse leakage keeps USB from lifting +5V_IGN
+    for src, key in ((n.P5V_IGN, "D_B5819W"), (n.VBUS, "D_MBR120VLSF")):
+        d = part(key)
         d["A"] += src
         d["K"] += n.P5V_SYS
     cap("C_4u7", n.P5V_SYS, n.GND)

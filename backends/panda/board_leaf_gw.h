@@ -14,14 +14,24 @@
  *   PA8/PA15 CAN3_RX/CAN3_TX  -> U4, V-CAN tap
  *   PC1/PC13/PA0 CAN1_STB/CAN2_STB/CAN3_STB (high = standby; TJA1042 pull-up)
  *   PA1  IGN_SENSE  VIN_PROT through 100k/22k, ADC1_IN1
- *   PB12 RELAY_EN   AND gate input A (100k pull-down)
+ *   PB12 RELAY_EN   AND gate input A (100k pull-down) -> Q1, the upper coil FET
+ *   PC8  RELAY_EN2  Q2 gate through 1k (100k pull-down): the lower coil FET, in
+ *                   series with Q1; the relays energize only with both high
+ *   PB0  COIL_SENSE RELAY_COIL_LO through 22k/10k (+10 nF), ADC1_IN8: released
+ *                   ~1.6 V (coil low side at +5V_IGN), energized ~0 V
  *   PC6  WDT_KICK   TPS3828 WDI (floating = watchdog disabled)
  *   PC7  LED_STATUS high = on
  *   PA11/PA12 USB_DM/USB_DP (unused: the image is headless)
+ *   PA13/PA14/PB3 SWDIO/SWCLK/SWO, also on the Tag-Connect TC2030 pads (J4)
+ *   PA10, PB4 10k pull-ups only (ROM bootloader USART1_RX / I2C3_SDA, AN2606
+ *             table 88); PB13 (bootloader CAN2_TX) unconnected: leave all three alone
  *   PH0/PH1 HSE_IN/HSE_OUT, 8 MHz (the Ocelot has 16 MHz: own clock init below)
  */
 
 #define LEAF_GW_ADC_IGN 1U   /* PA1 = ADC1_IN1 */
+#define LEAF_GW_ADC_COIL 8U  /* PB0 = ADC1_IN8, COIL_SENSE: RELAY_COIL_LO mV = raw * 3300 * 32 / (4095 * 10) */
+#define LEAF_GW_RELAY_EN2_PORT GPIOC  /* PC8, Q2 (not yet driven: see hardware/board/SPEC.md "Fail-open relay") */
+#define LEAF_GW_RELAY_EN2_PIN 8U
 
 /* The tree's clock_init() is written for the Ocelot's 16 MHz crystal (M 8,
  * N 96); on our 8 MHz crystal it gives 48 MHz SYSCLK, 12 MHz APB1 (CAN at

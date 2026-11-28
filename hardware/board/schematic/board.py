@@ -36,6 +36,10 @@ def build():
     relay.build(n)
     power.build(n)
     usb.build(n)
+    # added after the first layout, with fixed designators: built last so the
+    # auto-numbered parts above (and the layout's placement by designator) don't shift
+    relay.build_second_switch(n)
+    mcu.build_boot_and_tc2030(n)
     return n
 
 
@@ -61,7 +65,7 @@ def write_bom(out):
             w.writerow(r[:4])
     with open(os.path.join(out, "parts.csv"), "w", newline="") as f:
         w = csv.writer(f, lineterminator="\n")
-        w.writerow(["Designator", "Qty", "Value", "Manufacturer", "MPN", "LCSC", "JLC", "Stock 2026-11-27", "Footprint"])
+        w.writerow(["Designator", "Qty", "Value", "Manufacturer", "MPN", "LCSC", "JLC", "Stock 2026-11-28", "Footprint"])
         by_lcsc = {d.lcsc: d for d in PARTS.values()}
         for mpn, refs, fp, lcsc, p, rl in rows:
             d = by_lcsc[lcsc]

@@ -882,6 +882,36 @@
       (component_classes)
       (tstamps "cb42239c-bffb-5edb-96be-dc594dcb07be"))
     (comp
+      (ref "C35")
+      (value "10nF 50V")
+      (description "Unpolarized capacitor")
+      (footprint "Capacitor_SMD:C_0402_1005Metric")
+      (fields
+        (field
+          (name "LCSC") "C15195")
+        (field
+          (name "MPN") "CL05B103KB5NNNC")
+        (field
+          (name "Manufacturer") "Samsung")
+        (field
+          (name "JLC") "basic")
+        (field
+          (name "Description") "Unpolarized capacitor")
+        (field
+          (name "Footprint") "Capacitor_SMD:C_0402_1005Metric")
+        (field
+          (name "Datasheet"))
+        (field
+          (name "SKiDL Tag") "C35"))
+      (libsource
+        (lib "Device")
+        (part "C"))
+      (sheetpath
+        (names "/")
+        (tstamps "/"))
+      (component_classes)
+      (tstamps "83624d67-3a6f-5524-897e-8b70e39727c3"))
+    (comp
       (ref "C4")
       (value "100nF 16V")
       (description "Unpolarized capacitor")
@@ -1093,22 +1123,22 @@
       (tstamps "730dc923-5f42-5190-a58b-2dbed3a5d5b0"))
     (comp
       (ref "D10")
-      (value "B5819W")
+      (value "MBR120VLSF")
       (description "Schottky diode")
-      (footprint "Diode_SMD:D_SOD-123")
+      (footprint "Diode_SMD:D_SOD-123F")
       (fields
         (field
-          (name "LCSC") "C8598")
+          (name "LCSC") "C223608")
         (field
-          (name "MPN") "B5819W SL")
+          (name "MPN") "MBR120VLSFT1G")
         (field
-          (name "Manufacturer") "CJ")
+          (name "Manufacturer") "onsemi")
         (field
-          (name "JLC") "basic")
+          (name "JLC") "extended")
         (field
           (name "Description") "Schottky diode")
         (field
-          (name "Footprint") "Diode_SMD:D_SOD-123")
+          (name "Footprint") "Diode_SMD:D_SOD-123F")
         (field
           (name "Datasheet"))
         (field
@@ -1542,6 +1572,30 @@
       (component_classes)
       (tstamps "feeefe1a-2e42-5bb8-adfa-cd7486f50a6d"))
     (comp
+      (ref "J4")
+      (value "SWD")
+      (description "Tag-Connect ARM Cortex SWD JTAG connector, 6 pin, no legs")
+      (footprint "Connector:Tag-Connect_TC2030-IDC-NL_2x03_P1.27mm_Vertical")
+      (fields
+        (field
+          (name "no_bom") "Tag-Connect pads for a TC2030-CTX-NL cable (bare copper + NPTH)")
+        (field
+          (name "Description") "Tag-Connect ARM Cortex SWD JTAG connector, 6 pin, no legs")
+        (field
+          (name "Footprint") "Connector:Tag-Connect_TC2030-IDC-NL_2x03_P1.27mm_Vertical")
+        (field
+          (name "Datasheet") "https://www.tag-connect.com/wp-content/uploads/bsk-pdf-manager/TC2030-CTX_1.pdf")
+        (field
+          (name "SKiDL Tag") "J4"))
+      (libsource
+        (lib "Connector")
+        (part "Conn_ARM_SWD_TagConnect_TC2030-NL"))
+      (sheetpath
+        (names "/")
+        (tstamps "/"))
+      (component_classes)
+      (tstamps "c449faf0-e5d1-5f09-ba34-b969c94251c8"))
+    (comp
       (ref "JP1")
       (value "TERM1 H")
       (description "Solder Jumper, 2-pole, open")
@@ -1805,6 +1859,36 @@
         (tstamps "/"))
       (component_classes)
       (tstamps "9699dfdd-a6d3-59e3-8793-7f24db869fba"))
+    (comp
+      (ref "Q2")
+      (value "AO3400A")
+      (description "30V Vds, 5.7A Id, N-Channel MOSFET, SOT-23")
+      (footprint "Package_TO_SOT_SMD:SOT-23")
+      (fields
+        (field
+          (name "LCSC") "C20917")
+        (field
+          (name "MPN") "AO3400A")
+        (field
+          (name "Manufacturer") "AOS")
+        (field
+          (name "JLC") "basic")
+        (field
+          (name "Description") "30V Vds, 5.7A Id, N-Channel MOSFET, SOT-23")
+        (field
+          (name "Footprint") "Package_TO_SOT_SMD:SOT-23")
+        (field
+          (name "Datasheet") "http://www.aosmd.com/pdfs/datasheet/AO3400A.pdf")
+        (field
+          (name "SKiDL Tag") "Q2"))
+      (libsource
+        (lib "Transistor_FET")
+        (part "AO3400A"))
+      (sheetpath
+        (names "/")
+        (tstamps "/"))
+      (component_classes)
+      (tstamps "7852643a-7934-5503-82c8-62f05e9bd38e"))
     (comp
       (ref "R1")
       (value "10k")
@@ -2195,6 +2279,186 @@
         (tstamps "/"))
       (component_classes)
       (tstamps "6d059f79-f7fb-532a-98db-972feb6a8e76"))
+    (comp
+      (ref "R21")
+      (value "1k")
+      (description "Resistor")
+      (footprint "Resistor_SMD:R_0603_1608Metric")
+      (fields
+        (field
+          (name "LCSC") "C21190")
+        (field
+          (name "MPN") "0603WAF1001T5E")
+        (field
+          (name "Manufacturer") "UNI-ROYAL")
+        (field
+          (name "JLC") "basic")
+        (field
+          (name "Description") "Resistor")
+        (field
+          (name "Footprint") "Resistor_SMD:R_0603_1608Metric")
+        (field
+          (name "Datasheet"))
+        (field
+          (name "SKiDL Tag") "R21"))
+      (libsource
+        (lib "Device")
+        (part "R"))
+      (sheetpath
+        (names "/")
+        (tstamps "/"))
+      (component_classes)
+      (tstamps "c1d03f1d-6f40-597c-ab3d-c264934f0117"))
+    (comp
+      (ref "R22")
+      (value "100k")
+      (description "Resistor")
+      (footprint "Resistor_SMD:R_0603_1608Metric")
+      (fields
+        (field
+          (name "LCSC") "C25803")
+        (field
+          (name "MPN") "0603WAF1003T5E")
+        (field
+          (name "Manufacturer") "UNI-ROYAL")
+        (field
+          (name "JLC") "basic")
+        (field
+          (name "Description") "Resistor")
+        (field
+          (name "Footprint") "Resistor_SMD:R_0603_1608Metric")
+        (field
+          (name "Datasheet"))
+        (field
+          (name "SKiDL Tag") "R22"))
+      (libsource
+        (lib "Device")
+        (part "R"))
+      (sheetpath
+        (names "/")
+        (tstamps "/"))
+      (component_classes)
+      (tstamps "d4537170-d531-5db3-93c4-874ba3ead571"))
+    (comp
+      (ref "R23")
+      (value "22k")
+      (description "Resistor")
+      (footprint "Resistor_SMD:R_0603_1608Metric")
+      (fields
+        (field
+          (name "LCSC") "C31850")
+        (field
+          (name "MPN") "0603WAF2202T5E")
+        (field
+          (name "Manufacturer") "UNI-ROYAL")
+        (field
+          (name "JLC") "basic")
+        (field
+          (name "Description") "Resistor")
+        (field
+          (name "Footprint") "Resistor_SMD:R_0603_1608Metric")
+        (field
+          (name "Datasheet"))
+        (field
+          (name "SKiDL Tag") "R23"))
+      (libsource
+        (lib "Device")
+        (part "R"))
+      (sheetpath
+        (names "/")
+        (tstamps "/"))
+      (component_classes)
+      (tstamps "1abe2392-84c4-5963-bbc8-555b73bed1d8"))
+    (comp
+      (ref "R24")
+      (value "10k")
+      (description "Resistor")
+      (footprint "Resistor_SMD:R_0603_1608Metric")
+      (fields
+        (field
+          (name "LCSC") "C25804")
+        (field
+          (name "MPN") "0603WAF1002T5E")
+        (field
+          (name "Manufacturer") "UNI-ROYAL")
+        (field
+          (name "JLC") "basic")
+        (field
+          (name "Description") "Resistor")
+        (field
+          (name "Footprint") "Resistor_SMD:R_0603_1608Metric")
+        (field
+          (name "Datasheet"))
+        (field
+          (name "SKiDL Tag") "R24"))
+      (libsource
+        (lib "Device")
+        (part "R"))
+      (sheetpath
+        (names "/")
+        (tstamps "/"))
+      (component_classes)
+      (tstamps "76126967-3058-5beb-8348-178721f5f1ea"))
+    (comp
+      (ref "R25")
+      (value "10k")
+      (description "Resistor")
+      (footprint "Resistor_SMD:R_0603_1608Metric")
+      (fields
+        (field
+          (name "LCSC") "C25804")
+        (field
+          (name "MPN") "0603WAF1002T5E")
+        (field
+          (name "Manufacturer") "UNI-ROYAL")
+        (field
+          (name "JLC") "basic")
+        (field
+          (name "Description") "Resistor")
+        (field
+          (name "Footprint") "Resistor_SMD:R_0603_1608Metric")
+        (field
+          (name "Datasheet"))
+        (field
+          (name "SKiDL Tag") "R25"))
+      (libsource
+        (lib "Device")
+        (part "R"))
+      (sheetpath
+        (names "/")
+        (tstamps "/"))
+      (component_classes)
+      (tstamps "3bf9feaf-e237-51fc-902e-4d347ea8727d"))
+    (comp
+      (ref "R26")
+      (value "10k")
+      (description "Resistor")
+      (footprint "Resistor_SMD:R_0603_1608Metric")
+      (fields
+        (field
+          (name "LCSC") "C25804")
+        (field
+          (name "MPN") "0603WAF1002T5E")
+        (field
+          (name "Manufacturer") "UNI-ROYAL")
+        (field
+          (name "JLC") "basic")
+        (field
+          (name "Description") "Resistor")
+        (field
+          (name "Footprint") "Resistor_SMD:R_0603_1608Metric")
+        (field
+          (name "Datasheet"))
+        (field
+          (name "SKiDL Tag") "R26"))
+      (libsource
+        (lib "Device")
+        (part "R"))
+      (sheetpath
+        (names "/")
+        (tstamps "/"))
+      (component_classes)
+      (tstamps "35cd32e0-2eec-5ec5-b4e8-e5bbdbdb9060"))
     (comp
       (ref "R3")
       (value "10k")
@@ -3041,11 +3305,23 @@
         (pin "1")
         (pintype "PASSIVE"))
       (node
+        (ref "J4")
+        (pin "1")
+        (pintype "POWER-IN"))
+      (node
         (ref "R1")
         (pin "1")
         (pintype "PASSIVE"))
       (node
         (ref "R16")
+        (pin "1")
+        (pintype "PASSIVE"))
+      (node
+        (ref "R25")
+        (pin "1")
+        (pintype "PASSIVE"))
+      (node
+        (ref "R26")
         (pin "1")
         (pintype "PASSIVE"))
       (node
@@ -3206,6 +3482,30 @@
         (pintype "POWER-IN")))
     (net
       (code 4)
+      (name "BL_I2C3_SDA")
+      (class "Default")
+      (node
+        (ref "R26")
+        (pin "2")
+        (pintype "PASSIVE"))
+      (node
+        (ref "U1")
+        (pin "56")
+        (pintype "BIDIRECTIONAL")))
+    (net
+      (code 5)
+      (name "BL_USART1_RX")
+      (class "Default")
+      (node
+        (ref "R25")
+        (pin "2")
+        (pintype "PASSIVE"))
+      (node
+        (ref "U1")
+        (pin "43")
+        (pintype "BIDIRECTIONAL")))
+    (net
+      (code 6)
       (name "BOOT0")
       (class "Default")
       (node
@@ -3225,7 +3525,7 @@
         (pin "60")
         (pintype "INPUT")))
     (net
-      (code 5)
+      (code 7)
       (name "BOOT1")
       (class "Default")
       (node
@@ -3237,7 +3537,7 @@
         (pin "28")
         (pintype "BIDIRECTIONAL")))
     (net
-      (code 6)
+      (code 8)
       (name "BUCK_CB")
       (class "Default")
       (node
@@ -3249,7 +3549,7 @@
         (pin "1")
         (pintype "INPUT")))
     (net
-      (code 7)
+      (code 9)
       (name "BUCK_FB")
       (class "Default")
       (node
@@ -3265,7 +3565,7 @@
         (pin "3")
         (pintype "INPUT")))
     (net
-      (code 8)
+      (code 10)
       (name "BUCK_SHDN")
       (class "Default")
       (node
@@ -3277,7 +3577,7 @@
         (pin "4")
         (pintype "INPUT")))
     (net
-      (code 9)
+      (code 11)
       (name "BUCK_SW")
       (class "Default")
       (node
@@ -3297,7 +3597,7 @@
         (pin "6")
         (pintype "OUTPUT")))
     (net
-      (code 10)
+      (code 12)
       (name "BUS0_LOOP_3")
       (class "Default")
       (node
@@ -3309,7 +3609,7 @@
         (pin "3")
         (pintype "PASSIVE")))
     (net
-      (code 11)
+      (code 13)
       (name "BUS0_LOOP_5")
       (class "Default")
       (node
@@ -3321,7 +3621,7 @@
         (pin "5")
         (pintype "PASSIVE")))
     (net
-      (code 12)
+      (code 14)
       (name "BUS2_LOOP_13")
       (class "Default")
       (node
@@ -3333,7 +3633,7 @@
         (pin "13")
         (pintype "PASSIVE")))
     (net
-      (code 13)
+      (code 15)
       (name "BUS2_LOOP_15")
       (class "Default")
       (node
@@ -3345,7 +3645,7 @@
         (pin "15")
         (pintype "PASSIVE")))
     (net
-      (code 14)
+      (code 16)
       (name "CAN0_H")
       (class "Default")
       (node
@@ -3357,7 +3657,7 @@
         (pin "4")
         (pintype "PASSIVE")))
     (net
-      (code 15)
+      (code 17)
       (name "CAN0_L")
       (class "Default")
       (node
@@ -3369,7 +3669,7 @@
         (pin "6")
         (pintype "PASSIVE")))
     (net
-      (code 16)
+      (code 18)
       (name "CAN1_ADAS_H")
       (class "Default")
       (node
@@ -3389,7 +3689,7 @@
         (pin "7")
         (pintype "BIDIRECTIONAL")))
     (net
-      (code 17)
+      (code 19)
       (name "CAN1_ADAS_L")
       (class "Default")
       (node
@@ -3409,7 +3709,7 @@
         (pin "6")
         (pintype "BIDIRECTIONAL")))
     (net
-      (code 18)
+      (code 20)
       (name "CAN1_CAR_H")
       (class "Default")
       (node
@@ -3437,7 +3737,7 @@
         (pin "7")
         (pintype "BIDIRECTIONAL")))
     (net
-      (code 19)
+      (code 21)
       (name "CAN1_CAR_L")
       (class "Default")
       (node
@@ -3465,7 +3765,7 @@
         (pin "6")
         (pintype "BIDIRECTIONAL")))
     (net
-      (code 20)
+      (code 22)
       (name "CAN1_RX")
       (class "Default")
       (node
@@ -3477,7 +3777,7 @@
         (pin "4")
         (pintype "OUTPUT")))
     (net
-      (code 21)
+      (code 23)
       (name "CAN1_STB")
       (class "Default")
       (node
@@ -3489,7 +3789,7 @@
         (pin "8")
         (pintype "INPUT")))
     (net
-      (code 22)
+      (code 24)
       (name "CAN1_TX")
       (class "Default")
       (node
@@ -3501,7 +3801,7 @@
         (pin "1")
         (pintype "INPUT")))
     (net
-      (code 23)
+      (code 25)
       (name "CAN2_H")
       (class "Default")
       (node
@@ -3525,7 +3825,7 @@
         (pin "7")
         (pintype "BIDIRECTIONAL")))
     (net
-      (code 24)
+      (code 26)
       (name "CAN2_L")
       (class "Default")
       (node
@@ -3549,7 +3849,7 @@
         (pin "6")
         (pintype "BIDIRECTIONAL")))
     (net
-      (code 25)
+      (code 27)
       (name "CAN2_RX")
       (class "Default")
       (node
@@ -3561,7 +3861,7 @@
         (pin "4")
         (pintype "OUTPUT")))
     (net
-      (code 26)
+      (code 28)
       (name "CAN2_STB")
       (class "Default")
       (node
@@ -3573,7 +3873,7 @@
         (pin "8")
         (pintype "INPUT")))
     (net
-      (code 27)
+      (code 29)
       (name "CAN2_TX")
       (class "Default")
       (node
@@ -3585,7 +3885,7 @@
         (pin "1")
         (pintype "INPUT")))
     (net
-      (code 28)
+      (code 30)
       (name "CAN3_RX")
       (class "Default")
       (node
@@ -3597,7 +3897,7 @@
         (pin "4")
         (pintype "OUTPUT")))
     (net
-      (code 29)
+      (code 31)
       (name "CAN3_STB")
       (class "Default")
       (node
@@ -3609,7 +3909,7 @@
         (pin "8")
         (pintype "INPUT")))
     (net
-      (code 30)
+      (code 32)
       (name "CAN3_TX")
       (class "Default")
       (node
@@ -3621,7 +3921,27 @@
         (pin "1")
         (pintype "INPUT")))
     (net
-      (code 31)
+      (code 33)
+      (name "COIL_SENSE")
+      (class "Default")
+      (node
+        (ref "C35")
+        (pin "1")
+        (pintype "PASSIVE"))
+      (node
+        (ref "R23")
+        (pin "2")
+        (pintype "PASSIVE"))
+      (node
+        (ref "R24")
+        (pin "1")
+        (pintype "PASSIVE"))
+      (node
+        (ref "U1")
+        (pin "26")
+        (pintype "BIDIRECTIONAL")))
+    (net
+      (code 34)
       (name "GND")
       (class "Default")
       (node
@@ -3733,6 +4053,10 @@
         (pin "2")
         (pintype "PASSIVE"))
       (node
+        (ref "C35")
+        (pin "2")
+        (pintype "PASSIVE"))
+      (node
         (ref "C4")
         (pin "2")
         (pintype "PASSIVE"))
@@ -3821,7 +4145,11 @@
         (pin "SH")
         (pintype "PASSIVE"))
       (node
-        (ref "Q1")
+        (ref "J4")
+        (pin "5")
+        (pintype "POWER-IN"))
+      (node
+        (ref "Q2")
         (pin "2")
         (pintype "PASSIVE"))
       (node
@@ -3850,6 +4178,14 @@
         (pintype "PASSIVE"))
       (node
         (ref "R20")
+        (pin "2")
+        (pintype "PASSIVE"))
+      (node
+        (ref "R22")
+        (pin "2")
+        (pintype "PASSIVE"))
+      (node
+        (ref "R24")
         (pin "2")
         (pintype "PASSIVE"))
       (node
@@ -3917,7 +4253,7 @@
         (pin "2")
         (pintype "PASSIVE")))
     (net
-      (code 32)
+      (code 35)
       (name "HSE_IN")
       (class "Default")
       (node
@@ -3933,7 +4269,7 @@
         (pin "1")
         (pintype "PASSIVE")))
     (net
-      (code 33)
+      (code 36)
       (name "HSE_OUT")
       (class "Default")
       (node
@@ -3949,7 +4285,7 @@
         (pin "2")
         (pintype "PASSIVE")))
     (net
-      (code 34)
+      (code 37)
       (name "IGN")
       (class "Default")
       (node
@@ -3973,7 +4309,7 @@
         (pin "2")
         (pintype "PASSIVE")))
     (net
-      (code 35)
+      (code 38)
       (name "IGN_FUSED")
       (class "Default")
       (node
@@ -3989,7 +4325,7 @@
         (pin "2")
         (pintype "PASSIVE")))
     (net
-      (code 36)
+      (code 39)
       (name "IGN_SENSE")
       (class "Default")
       (node
@@ -4013,7 +4349,7 @@
         (pin "15")
         (pintype "BIDIRECTIONAL")))
     (net
-      (code 37)
+      (code 40)
       (name "K1_NO_A")
       (class "Default")
       (node
@@ -4025,7 +4361,7 @@
         (pin "14")
         (pintype "PASSIVE")))
     (net
-      (code 38)
+      (code 41)
       (name "K1_NO_B")
       (class "Default")
       (node
@@ -4037,7 +4373,7 @@
         (pin "24")
         (pintype "PASSIVE")))
     (net
-      (code 39)
+      (code 42)
       (name "K2_NO_A")
       (class "Default")
       (node
@@ -4049,7 +4385,7 @@
         (pin "14")
         (pintype "PASSIVE")))
     (net
-      (code 40)
+      (code 43)
       (name "K2_NO_B")
       (class "Default")
       (node
@@ -4061,7 +4397,7 @@
         (pin "24")
         (pintype "PASSIVE")))
     (net
-      (code 41)
+      (code 44)
       (name "LED_STATUS")
       (class "Default")
       (node
@@ -4073,7 +4409,7 @@
         (pin "38")
         (pintype "BIDIRECTIONAL")))
     (net
-      (code 42)
+      (code 45)
       (name "LED_STATUS_A")
       (class "Default")
       (node
@@ -4085,13 +4421,17 @@
         (pin "2")
         (pintype "PASSIVE")))
     (net
-      (code 43)
+      (code 46)
       (name "NRST")
       (class "Default")
       (node
         (ref "C12")
         (pin "1")
         (pintype "PASSIVE"))
+      (node
+        (ref "J4")
+        (pin "3")
+        (pintype "OPEN-COLLECTOR"))
       (node
         (ref "R1")
         (pin "2")
@@ -4111,9 +4451,9 @@
       (node
         (ref "U6")
         (pin "1")
-        (pintype "OUTPUT")))
+        (pintype "OPEN-COLLECTOR")))
     (net
-      (code 44)
+      (code 47)
       (name "PWR_LED_A")
       (class "Default")
       (node
@@ -4125,7 +4465,7 @@
         (pin "2")
         (pintype "PASSIVE")))
     (net
-      (code 45)
+      (code 48)
       (name "RELAY_COIL_LO")
       (class "Default")
       (node
@@ -4143,9 +4483,13 @@
       (node
         (ref "Q1")
         (pin "3")
+        (pintype "PASSIVE"))
+      (node
+        (ref "R23")
+        (pin "1")
         (pintype "PASSIVE")))
     (net
-      (code 46)
+      (code 49)
       (name "RELAY_EN")
       (class "Default")
       (node
@@ -4161,7 +4505,19 @@
         (pin "1")
         (pintype "INPUT")))
     (net
-      (code 47)
+      (code 50)
+      (name "RELAY_EN2")
+      (class "Default")
+      (node
+        (ref "R21")
+        (pin "1")
+        (pintype "PASSIVE"))
+      (node
+        (ref "U1")
+        (pin "39")
+        (pintype "BIDIRECTIONAL")))
+    (net
+      (code 51)
       (name "RELAY_GATE")
       (class "Default")
       (node
@@ -4177,9 +4533,41 @@
         (pin "4")
         (pintype "OUTPUT")))
     (net
-      (code 48)
+      (code 52)
+      (name "RELAY_GATE2")
+      (class "Default")
+      (node
+        (ref "Q2")
+        (pin "1")
+        (pintype "INPUT"))
+      (node
+        (ref "R21")
+        (pin "2")
+        (pintype "PASSIVE"))
+      (node
+        (ref "R22")
+        (pin "1")
+        (pintype "PASSIVE")))
+    (net
+      (code 53)
+      (name "RELAY_MID")
+      (class "Default")
+      (node
+        (ref "Q1")
+        (pin "2")
+        (pintype "PASSIVE"))
+      (node
+        (ref "Q2")
+        (pin "3")
+        (pintype "PASSIVE")))
+    (net
+      (code 54)
       (name "SWCLK")
       (class "Default")
+      (node
+        (ref "J4")
+        (pin "4")
+        (pintype "OUTPUT"))
       (node
         (ref "TP2")
         (pin "1")
@@ -4189,9 +4577,13 @@
         (pin "49")
         (pintype "BIDIRECTIONAL")))
     (net
-      (code 49)
+      (code 55)
       (name "SWDIO")
       (class "Default")
+      (node
+        (ref "J4")
+        (pin "2")
+        (pintype "BIDIRECTIONAL"))
       (node
         (ref "TP1")
         (pin "1")
@@ -4201,7 +4593,19 @@
         (pin "46")
         (pintype "BIDIRECTIONAL")))
     (net
-      (code 50)
+      (code 56)
+      (name "SWO")
+      (class "Default")
+      (node
+        (ref "J4")
+        (pin "6")
+        (pintype "INPUT"))
+      (node
+        (ref "U1")
+        (pin "55")
+        (pintype "BIDIRECTIONAL")))
+    (net
+      (code 57)
       (name "TERM1_H")
       (class "Default")
       (node
@@ -4213,7 +4617,7 @@
         (pin "1")
         (pintype "PASSIVE")))
     (net
-      (code 51)
+      (code 58)
       (name "TERM1_L")
       (class "Default")
       (node
@@ -4225,7 +4629,7 @@
         (pin "2")
         (pintype "PASSIVE")))
     (net
-      (code 52)
+      (code 59)
       (name "TERM1_MID")
       (class "Default")
       (node
@@ -4241,7 +4645,7 @@
         (pin "1")
         (pintype "PASSIVE")))
     (net
-      (code 53)
+      (code 60)
       (name "TERM2_H")
       (class "Default")
       (node
@@ -4253,7 +4657,7 @@
         (pin "1")
         (pintype "PASSIVE")))
     (net
-      (code 54)
+      (code 61)
       (name "TERM2_L")
       (class "Default")
       (node
@@ -4265,7 +4669,7 @@
         (pin "2")
         (pintype "PASSIVE")))
     (net
-      (code 55)
+      (code 62)
       (name "TERM2_MID")
       (class "Default")
       (node
@@ -4281,7 +4685,7 @@
         (pin "1")
         (pintype "PASSIVE")))
     (net
-      (code 56)
+      (code 63)
       (name "TERM3_H")
       (class "Default")
       (node
@@ -4293,7 +4697,7 @@
         (pin "1")
         (pintype "PASSIVE")))
     (net
-      (code 57)
+      (code 64)
       (name "TERM3_L")
       (class "Default")
       (node
@@ -4305,7 +4709,7 @@
         (pin "2")
         (pintype "PASSIVE")))
     (net
-      (code 58)
+      (code 65)
       (name "TERM3_MID")
       (class "Default")
       (node
@@ -4321,7 +4725,7 @@
         (pin "2")
         (pintype "PASSIVE")))
     (net
-      (code 59)
+      (code 66)
       (name "USB_CC1")
       (class "Default")
       (node
@@ -4333,7 +4737,7 @@
         (pin "1")
         (pintype "PASSIVE")))
     (net
-      (code 60)
+      (code 67)
       (name "USB_CC2")
       (class "Default")
       (node
@@ -4345,7 +4749,7 @@
         (pin "1")
         (pintype "PASSIVE")))
     (net
-      (code 61)
+      (code 68)
       (name "USB_DM")
       (class "Default")
       (node
@@ -4369,7 +4773,7 @@
         (pin "4")
         (pintype "PASSIVE")))
     (net
-      (code 62)
+      (code 69)
       (name "USB_DP")
       (class "Default")
       (node
@@ -4393,7 +4797,7 @@
         (pin "6")
         (pintype "PASSIVE")))
     (net
-      (code 63)
+      (code 70)
       (name "VBUS")
       (class "Default")
       (node
@@ -4421,7 +4825,7 @@
         (pin "5")
         (pintype "PASSIVE")))
     (net
-      (code 64)
+      (code 71)
       (name "VCAP_1")
       (class "Default")
       (node
@@ -4433,7 +4837,7 @@
         (pin "30")
         (pintype "POWER-OUT")))
     (net
-      (code 65)
+      (code 72)
       (name "VIN12_10")
       (class "Default")
       (node
@@ -4445,7 +4849,7 @@
         (pin "10")
         (pintype "PASSIVE")))
     (net
-      (code 66)
+      (code 73)
       (name "VIN12_12")
       (class "Default")
       (node
@@ -4457,7 +4861,7 @@
         (pin "12")
         (pintype "PASSIVE")))
     (net
-      (code 67)
+      (code 74)
       (name "VIN_PROT")
       (class "Default")
       (node
@@ -4493,7 +4897,7 @@
         (pin "5")
         (pintype "POWER-IN")))
     (net
-      (code 68)
+      (code 75)
       (name "WDT_KICK")
       (class "Default")
       (node

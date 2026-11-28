@@ -64,7 +64,8 @@ CAN as the car receives it, which is what the openpilot follow check reads.
 STM32F413RGT6 (LQFP64), 8 MHz HSE crystal (the RetroPilot tree's `clock_init()`
 assumes the Ocelot's 16 MHz; our board image sets its own PLL, `backends/panda/board_leaf_gw.h`),
 BOOT0 with a pull-down and a test pad / button for ROM DFU, NRST with a pad,
-SWD pads (SWDIO, SWCLK, NRST, 3V3, GND).
+SWD pads (SWDIO, SWCLK, NRST, 3V3, GND), and a Tag-Connect footprint for SWD
+(see "SWD" below).
 
 NRST has a 10 kΩ pull-up and 10 nF to GND, not the usual 100 nF: the MCU's own
 resets drive NRST low for only 20 µs (DS11581 table 61), and NRST must get
@@ -88,10 +89,62 @@ Pins, matching the Ocelot gateway:
 | CAN3 RX / TX (V-CAN tap) | PA8 / PA15 |
 | transceiver 1 / 2 / 3 standby (high = standby) | PC1 / PC13 / PA0 |
 | ignition sense (IGN through a divider) | PA1 |
-| relay enable (high = energize) | PB12 |
+| relay enable, Q1 through the AND gate (high = energize) | PB12 |
+| relay enable 2, Q2 (high = energize; ours, not the Ocelot's) | PC8 |
+| coil sense, ADC1_IN8 (ours) | PB0 |
 | watchdog kick | PC6 |
 | USB D− / D+ | PA11 / PA12 |
 | status LED | PC7 |
+| SWO (ours, Tag-Connect pad 6) | PB3 |
+
+PC8, PB0 and PB3 are free on the Ocelot pin map and none is a ROM bootloader
+pin (next section). PC8 is on a different port from PB12, so one bad write to a
+port register can't raise both relay enables.
+
+#### ROM bootloader (DFU)
+
+ST AN2606 Rev 71, section 40 (STM32F413xx/423xx, bootloader V9.x), table 88
+and figure 50: after reset with BOOT0 high, the ROM loops over USART1
+(RX PA10, no pull), USART2 (PD6, not on LQFP64), USART3 (RX PB11, not on
+LQFP64), I2C1 (PB6/PB7), I2C2 (PF0/PF1, not on LQFP64), I2C3 (SCL PA8, SDA
+PB4), I2C4 (PB15/PB14), SPI1 (PA4–PA7, internal pull-downs), SPI3 (PA15,
+PC10–PC12, internal pull-downs), SPI4 (port E, not on LQFP64), CAN2 (RX PB5,
+TX PB13, internal pull-ups, 125 kbit/s) and USB DFU (PA11/PA12, no external
+pull-up needed), and the first interface that sees traffic wins. CAN and DFU
+need the HSE (a multiple of 1 MHz, 4–26 MHz; our 8 MHz is the low value the
+note recommends). Section 4.3 asks for the RX pins of unused interfaces to sit
+at a known level, since a floating one can select its interface.
+
+On this board:
+
+- PA10 (USART1_RX, configured with no pull) has a 10 kΩ pull-up to 3V3
+  (AN2606 figure 1 suggests 100 kΩ; 10 kΩ holds better against coupling and
+  costs nothing on an unused pin).
+- PB4 (I2C3_SDA, no pull) has a 10 kΩ pull-up: I2C3's SCL is PA8 = CAN3_RX,
+  which toggles with V-CAN traffic, so a floating SDA is the one I2C bus here
+  that could see a start condition. The other I2C pins are static (PB6 is
+  held high by the TJA1042's TXD pull-up) or unused spares.
+- PB13 (the bootloader's CAN2_TX, driven push-pull) is unconnected and must
+  stay so: if the ROM ever picks CAN2 it can't transmit or acknowledge on
+  Chassis CAN.
+- PB5 (CAN2_RX) is driven by U3's RXD. With the MCU in the ROM, U3's STB
+  (PC13) floats and the TJA1042's own pull-up holds it in standby, but its
+  low-power receiver still passes bus activity to RXD, so Chassis CAN traffic
+  can reach the bootloader's CAN2 at 125 kbit/s. A 500 kbit/s bus is unlikely
+  to form a valid frame there, and a false pick only stalls DFU (nothing can
+  transmit, see PB13), but there is no cheap gate for it, so the procedure is:
+  **enter DFU on the bench (USB only, harness unplugged), or with the car off
+  and its CAN asleep.** If DFU doesn't enumerate, reset with BOOT0 held again.
+- The relay enables (PB12, PC8) are not bootloader pins; their pull-downs
+  keep both coil switches off in the ROM, as in reset.
+
+#### SWD
+
+TP1–TP5 (SWDIO, SWCLK, NRST, 3V3, GND) stay. J4 is a Tag-Connect TC2030-NL
+footprint (`Connector:Tag-Connect_TC2030-IDC-NL_2x03_P1.27mm_Vertical`, six
+pads plus three NPTH alignment holes, no BOM line) for a TC2030-CTX-NL cable,
+standard ARM Cortex pinout: 1 VCC (3V3), 2 SWDIO, 3 NRST, 4 SWCLK, 5 GND,
+6 SWO (PB3). Keep its keep-out on both sides free of parts.
 
 ### CAN
 
@@ -142,26 +195,66 @@ that; the board is not certified for it. Hot parts that misbehave fail toward
 stock: a relay that drops out joins the bus and drops both terminations, a
 watchdog or MCU that stops releases both relays.
 
-The coil is driven by a low-side N-MOSFET with a flyback diode, and it is
-energized only when **both** of these hold:
+The coils are switched on their low side by two N-MOSFETs in series,
+RELAY_COIL_LO → Q1 → RELAY_MID → Q2 → GND, with the flyback diode across the
+coils (+5V_IGN to RELAY_COIL_LO). Either FET off releases both relays, so a
+single shorted FET can't hold them. They are energized only when **all** of
+these hold:
 
 1. the MCU drives relay enable (PB12) high, and
 2. an independent hardware watchdog (TPS3828-33, open-drain) has been kicked
    within its timeout; its output goes low on timeout, and it also resets the
    MCU. Open-drain, because the STM32 drives NRST low itself on internal resets;
-   a push-pull output would fight it.
+   a push-pull output would fight it. (1 AND 2, in U5, drive Q1's gate.)
+3. the MCU drives relay enable 2 (PC8) high: Q2's gate, through 1 kΩ, with a
+   100 kΩ pull-down at the gate, so Q2 is off in reset, in the ROM bootloader
+   and unprogrammed.
+
+Both FETs are AO3400A: Vgs(th) 0.65–1.45 V and Rds(on) under 48 mΩ at
+Vgs 2.5 V (AOS datasheet), so 3.3 V gate drive (3.27 V at Q2's gate after the
+1k/100k) is plenty. At 42 mA the pair drops under 4 mV.
+
+**Coil sense.** RELAY_COIL_LO goes through 22 kΩ / 10 kΩ (10 nF on the tap) to
+PB0 (ADC1_IN8): ×0.3125, so the buck's 5.54 V maximum reads 1.73 V and the
+6.4 V flyback peak (5.54 V + the diode) 2.0 V; source impedance 6.9 kΩ, time
+constant 69 µs. Released, the coils pull RELAY_COIL_LO to +5V_IGN (the
+divider's 0.16 mA drops 18 mV across them): 1.59–1.73 V at the pin. Energized,
+it reads about 0 V. Firmware conversion: RELAY_COIL_LO mV = raw × 3300 × 32 /
+(4095 × 10). Firmware thresholds: above 1.0 V at the pin = released (coil low
+side above 3.2 V), below 0.3 V = pulled down, in between = fault. The reading
+means something only while +5V_IGN is up (ignition sense above its minimum);
+on USB alone RELAY_COIL_LO sits at 0 V.
+
+What firmware can tell from it, with each FET switched on its own:
+
+| state commanded | expected | wrong reading means |
+|---|---|---|
+| both off | high | low: both FETs shorted (relays held), or +5V_IGN / both coils missing |
+| Q2 only, ≤ 0.5 ms | high | low: Q1 shorted |
+| Q1 only, ≤ 0.5 ms | high | low: Q2 shorted |
+| both on | low | high: a FET, its gate drive, or both coils open; relays released |
+
+The single-FET tests are pulses well under the relays' operate time, and with
+the 69 µs filter a low reading shows within about 0.1 ms, so a shorted FET
+found this way never pulls the relays in. One open coil (of the two in
+parallel) doesn't show; neither does which FET is open. A divider on
+RELAY_MID would show a shorted Q1 without a test pulse, but the pulses already
+find both shorts, so the board leaves it out.
 
 The watchdog's WDI is left floating when the MCU isn't driving it, which
 disables its timer (TI SLVS165O, 7.3.4). That keeps ROM DFU and SWD reset-halt
 usable; in those states PB12's pull-down holds the relay off. The firmware must
 toggle the kick pin (PC6) at least every 0.9 s once it engages the relay.
 
-Gated by a single-gate AND (or two series MOSFETs). Pull-downs keep the gate off
-while the MCU is in reset or unprogrammed.
+Pull-downs keep both gates off while the MCU is in reset or unprogrammed
+(PB12 and Q1's gate behind U5, Q2's gate directly).
 
 Firmware order (not a board requirement, but the board must allow it): bring up
-the transceivers, then energize the relay, then start forwarding. On any fault,
-stop forwarding first, then release the relay.
+the transceivers, run the coil-sense self-test (both off, Q2 only, Q1 only),
+then energize the relays, check coil sense reads low, then start forwarding.
+While energized, a high coil-sense reading means the relays have dropped:
+stop forwarding. On any fault, stop forwarding first, then release both
+enables.
 
 ### Power
 
@@ -178,7 +271,8 @@ relay coils, all three transceivers dominant):
   (Isat 2.75 A, above the 1.6 A the datasheet asks for so current limit comes
   before saturation), 2 × 22 µF out, 2 × 2.2 µF 50 V X7R in. 28k / 4.7k on the
   0.765 V reference: 5.32 V typical, 5.11–5.54 V over VFB and 1 % resistors.
-  +5V_SYS, one B5819W drop lower, stays in the TJA1042's 4.5–5.5 V range; the
+  +5V_SYS, one B5819W (D9) drop lower, stays in the TJA1042's 4.5–5.5 V
+  range (about 4.66 V at 0.26 A, cold, to 5.39 V at light load, hot); the
   relay coils run from +5V_IGN (150 % of 5 V max). At 2.1 MHz the 80 ns
   minimum on-time limits regulation to inputs below about 28 V (5.3 V /
   (80 ns × 2.4 MHz)), so a jump start still regulates and a load-dump pulse
@@ -198,6 +292,21 @@ USB-C receptacle (USB 2.0 only), 5.1 kΩ CC pull-downs, ESD on D+/D−. USB VBUS
 can power the logic on the bench through a diode-OR with the 5 V rail, so the
 board can be flashed and used with Cabana without the car. The relay coil only
 runs from the IGN-derived 5 V, so a board on USB alone stays in passthrough.
+
+The VBUS side of the OR (D10) is an onsemi MBR120VLSFT1G (SOD-123FL, 20 V,
+1 A): VF at most 0.275 V at 0.1 A and 0.315 V at 0.5 A (25 °C; 0.205 V /
+0.270 V at 85 °C), against roughly 0.35–0.45 V for the B5819W it replaced.
++5V_SYS on USB alone, with VBUS at the USB minimum of 4.75 V: 4.46 V at the
+worst case (0.26 A with all three transceivers dominant, datasheet maximum VF),
+4.48 V at 0.1 A, about 4.55 V with typical VF; from a 5.0 V port, 4.71 V or
+more. So the TJA1042's 4.5 V minimum holds with typical parts and any port at
+4.8 V or above, not at every datasheet corner of a 4.75 V port. Highest:
+5.25 V VBUS less about 0.1 V = 5.15 V. Its reverse leakage is the price
+(0.6 mA at 20 V, 25 °C, 15 mA at 85 °C; far less at the 5 V it sees): on
+ignition power with no USB host, VBUS floats up toward +5V_SYS. The buck side
+(D9) keeps the B5819W so that, on USB alone, leakage doesn't lift +5V_IGN.
+
+Entering ROM DFU: see "ROM bootloader (DFU)" under MCU.
 
 ## PCB
 
@@ -288,8 +397,17 @@ all pass before any order:
    - fail-safe termination: with both relays de-energized and every jumper
      taken as closed, no resistor or capacitor reaches a CAN1 line; energized,
      each half reaches its own termination;
-   - the coil driver's gate has a pull-down and is driven through the AND of
-     relay enable and the watchdog output;
+   - the coil path to GND runs through two FETs in series with nothing else
+     on their midpoint; one gate is driven only by the AND of relay enable
+     (PB12) and the watchdog output, the other only by PC8 through a series
+     resistor, each gate with a pull-down, and nothing else on PC8;
+   - the coil sense reaches the coils' low side only through its divider
+     (one resistor from it, one to GND, a filter cap), scaled so 5.54 V reads
+     under 90 % of 3.3 V and 5.11 V over 1 V;
+   - ROM bootloader pins: PA10 and PB4 each have one pull-up to 3V3 and
+     nothing else; PB13 is unconnected;
+   - the Tag-Connect pads carry 3V3, SWDIO, NRST, SWCLK, GND and SWO (PB3)
+     in the TC2030-CTX order;
    - no CAN line connects to power or ground except through termination parts
      and its ESD array.
 4. **Layout checks** (script, PCB-based): differential pairs routed as pairs
@@ -307,8 +425,10 @@ all pass before any order:
 2. Schematic as code (SKiDL → KiCad netlist), BOM with LCSC numbers, ERC and
    safety-net checks in CI. Revised after the pre-order review (2026-11-27):
    TVS, PTC, buck frequency and feedback, LDO, ignition divider, NRST cap,
-   relay-switched CAN1 terminations with a second relay, power test pads. The
-   layout (phase 3) follows it.
+   relay-switched CAN1 terminations with a second relay, power test pads.
+   Revised again (2026-11-28): second coil FET Q2 on PC8, coil sense on PB0,
+   ROM-bootloader pull-ups, Tag-Connect SWD, low-VF USB OR diode. The layout
+   (phase 3) follows it; it has not yet been redone for the 2026-11-28 parts.
 3. Layout: placement by script, routing with freerouting, DRC, parity and layout
    checks in CI.
 4. Fab outputs, a first order of about 5 assembled boards.

@@ -242,6 +242,82 @@ class Mutations(unittest.TestCase):
             nl.move(q, "2", "+5V_IGN")
         self.bites(safety.check_coil_driver, m)
 
+    # second coil switch (Q2, RELAY_EN2 on PC8)
+    def test_q2_bypassed(self):
+        self.bites(safety.check_coil_driver, lambda nl: nl.move("Q1", "2", nl.net_of("J1", "1")))
+
+    def test_fets_in_parallel(self):
+        def m(nl):
+            nl.move("Q2", "3", "RELAY_COIL_LO")
+            nl.move("Q1", "2", nl.net_of("J1", "1"))
+        self.bites(safety.check_coil_driver, m)
+
+    def test_q2_gate_from_and(self):
+        self.bites(safety.check_coil_driver, lambda nl: nl.move("Q2", "1", "RELAY_GATE"))
+
+    def test_q2_gate_from_pb12(self):
+        self.bites(safety.check_coil_driver, lambda nl: nl.move("R21", "1", "RELAY_EN"))
+
+    def test_q2_gate_pulldown_dropped(self):
+        self.bites(safety.check_coil_driver, lambda nl: nl.move("R22", "2", None))
+
+    def test_q2_series_resistor_bypassed(self):
+        self.bites(safety.check_coil_driver, lambda nl: nl.move("U1", "39", "RELAY_GATE2"))
+
+    def test_relay_en2_pulled_up(self):
+        self.bites(safety.check_coil_driver, lambda nl: nl.add_part(
+            "R99", "Resistor_SMD:R_0603_1608Metric", "X", {"1": "RELAY_EN2", "2": "+3V3"}))
+
+    def test_relay_en2_on_other_pin(self):
+        self.bites(safety.check_coil_driver, lambda nl: nl.move("U1", "39", None) or nl.move("U1", "40", "RELAY_EN2"))
+
+    def test_mid_node_loaded(self):
+        self.bites(safety.check_coil_driver, lambda nl: nl.add_part(
+            "R99", "Resistor_SMD:R_0603_1608Metric", "X", {"1": "RELAY_MID", "2": nl.net_of("J1", "1")}))
+
+    # coil sense (PB0)
+    def test_coil_sense_direct(self):
+        m = lambda nl: nl.move("U1", "26", "RELAY_COIL_LO")  # noqa: E731
+        self.bites(safety.check_coil_sense, m)
+        self.bites(safety.check_coil_driver, m)
+
+    def test_coil_lo_extra_resistor(self):
+        self.bites(safety.check_coil_driver, lambda nl: nl.add_part(
+            "R99", "Resistor_SMD:R_0603_1608Metric", "X", {"1": "RELAY_COIL_LO", "2": nl.net_of("J1", "1")}))
+
+    def test_coil_sense_no_bottom_resistor(self):
+        self.bites(safety.check_coil_sense, lambda nl: nl.move("R24", "2", None))
+
+    def test_coil_sense_overrange(self):
+        def m(nl):
+            nl.comps["R23"]["value"] = "1k"  # 5.54 V -> 5.0 V at the ADC
+        self.bites(safety.check_coil_sense, m)
+
+    def test_coil_sense_extra_load(self):
+        self.bites(safety.check_coil_sense, lambda nl: nl.add_part(
+            "R99", "Resistor_SMD:R_0603_1608Metric", "X", {"1": "COIL_SENSE", "2": "+3V3"}))
+
+    # ROM bootloader pins
+    def test_usart1_rx_pullup_dropped(self):
+        self.bites(safety.check_bootloader_pins, lambda nl: nl.move("R25", "1", None))
+
+    def test_i2c3_sda_pullup_to_gnd(self):
+        self.bites(safety.check_bootloader_pins, lambda nl: nl.move("R26", "1", nl.net_of("J1", "1")))
+
+    def test_bootloader_can2_tx_connected(self):
+        self.bites(safety.check_bootloader_pins, lambda nl: nl.move("U1", "34", "RELAY_EN2"))
+
+    # Tag-Connect
+    def test_tc2030_swdio_swclk_swapped(self):
+        def m(nl):
+            a, b = nl.net_of("J4", "2"), nl.net_of("J4", "4")
+            nl.move("J4", "2", b)
+            nl.move("J4", "4", a)
+        self.bites(safety.check_mcu_pins, m)
+
+    def test_tc2030_swo_not_pb3(self):
+        self.bites(safety.check_mcu_pins, lambda nl: nl.move("U1", "55", None))
+
     # USB isolation
     def test_coil_on_usb_rail(self):
         self.bites(safety.check_usb_isolation, lambda nl: nl.move(ref(nl, "G6K"), "A1", "+5V_SYS"))

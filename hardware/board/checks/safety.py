@@ -7,6 +7,7 @@ check. Each check returns a list of failure strings; empty = pass.
     python3 safety.py leaf_gw.net
 """
 
+import re
 import sys
 
 from netlist import Netlist
@@ -20,9 +21,11 @@ FET = {"G": "1", "S": "2", "D": "3"}  # AO3400A SOT-23
 DIODE = {"K": "1", "A": "2"}  # KiCad Device:D*, footprint pad 1 = cathode
 
 # STM32F413RG LQFP64 pin numbers (ST DS11581, table "STM32F413xG/H pin definition")
-MCU = {"PC13": "2", "NRST": "7", "PC1": "9", "PA0": "14", "PA1": "15", "PB12": "33",
-       "PC6": "37", "PA8": "41", "PA11": "44", "PA12": "45", "PA15": "50",
-       "PB5": "57", "PB6": "58", "PB8": "61", "PB9": "62"}
+MCU = {"PC13": "2", "NRST": "7", "PC1": "9", "PA0": "14", "PA1": "15", "PB0": "26", "PB12": "33",
+       "PC6": "37", "PC8": "39", "PA8": "41", "PA10": "43", "PA11": "44", "PA12": "45", "PA13": "46",
+       "PA14": "49", "PA15": "50", "PB3": "55", "PB4": "56", "PB5": "57", "PB6": "58", "PB8": "61", "PB9": "62"}
+PB13 = "34"  # ROM bootloader CAN2_TX (AN2606 Rev 71 table 88): must drive nothing
+TC2030 = {"VCC": "1", "SWDIO": "2", "NRST": "3", "SWCLK": "4", "GND": "5", "SWO": "6"}  # Tag-Connect TC2030-CTX
 
 PASS_ONLY = [3, 5, 13, 15, 4, 6, 10, 12]  # through, nothing else on board
 
@@ -249,23 +252,39 @@ def termination_leg(nl, jp, pin, can_net, gnd, f, label):
     return mid
 
 
+def ohms(value):
+    m = re.fullmatch(r"([\d.]+)([kM]?)", value or "")
+    return float(m.group(1)) * {"": 1, "k": 1e3, "M": 1e6}[m.group(2)] if m else None
+
+
+def resistors_to(nl, net, target):
+    """(ref, pin) of every resistor on `net` whose other end is on `target`."""
+    return [(r, p) for r, p in nl.nets.get(net, ()) if nl.comps[r]["footprint"].startswith("Resistor_SMD:")
+            and other_pin(nl, r, p)[1] == target]
+
+
 def check_coil_driver(nl):
-    """Coil+ on the IGN-derived 5 V, coil- on the low-side FET drain with a
-    flyback diode; the FET gate is driven only by the AND of PB12 and the
-    watchdog RESET, with a pull-down; PB12 has a pull-down; the watchdog
-    RESET is open drain and is also the MCU's NRST."""
+    """Coil+ on the IGN-derived 5 V, coil- through two N-FETs in series to GND
+    (either one off releases the relays), flyback diode across the coils. One
+    FET's gate is driven only by the AND of PB12 and the watchdog RESET, the
+    other's only by PC8 (RELAY_EN2) through a series resistor; each gate has a
+    pull-down. PB12 has a pull-down; the watchdog RESET is open drain and is
+    also the MCU's NRST."""
     f = []
     ks = nl.find("G6K-2F-Y")
     if not ks:
         f.append("no G6K-2F-Y relay")
     k = ks[0] if ks else None
-    q = single(nl, "AO3400A", f, "coil FET")
+    qs = nl.find("AO3400A")
+    if len(qs) != 2:
+        f.append(f"expected two coil FETs in series (AO3400A*), found {qs}")
     g = single(nl, "SN74LVC1G08", f, "AND gate")
     w = single(nl, "TPS3828-33", f, "open-drain watchdog")
     u = single(nl, "STM32F413", f, "MCU")
-    if None in (k, q, g, w, u):
+    if None in (k, g, w, u) or len(qs) != 2:
         return f
     gnd, v33 = nl.net_of("J1", "1"), nl.net_of(u, "19")
+    sense = nl.net_of(u, MCU["PB0"])
     plus, minus = nl.net_of(k, RELAY["COIL+"]), nl.net_of(k, RELAY["COIL-"])
     for other in ks[1:]:  # every relay's coil in parallel: one driver, one flyback diode
         if nl.net_of(other, RELAY["COIL+"]) != plus or nl.net_of(other, RELAY["COIL-"]) != minus:
@@ -274,20 +293,53 @@ def check_coil_driver(nl):
     fly = [r for r in diodes if nl.net_of(r, DIODE["K"]) == plus and nl.net_of(r, DIODE["A"]) == minus]
     if not fly:
         f.append("relay coil has no flyback diode (K on coil+, A on coil-)")
-    if minus is None or nl.nets[minus] - {(r, RELAY["COIL-"]) for r in ks} - {(q, FET["D"])} - {(d, DIODE["A"]) for d in fly}:
-        f.append(f"coil- net holds more than coil, FET drain and flyback diode: {sorted(nl.nets.get(minus, []))}")
-    if nl.net_of(q, FET["D"]) != minus or nl.net_of(q, FET["S"]) != gnd:
-        f.append("coil FET is not low-side (drain on coil-, source on GND)")
 
-    gate = nl.net_of(q, FET["G"])
-    pulldowns = [r for r, p in nl.nets.get(gate, ()) if nl.comps[r]["footprint"].startswith("Resistor_SMD:")
-                 and other_pin(nl, r, p)[1] == gnd]
-    if gate is None or nl.nets[gate] - {(q, FET["G"]), (g, AND["Y"])} - {(r, p) for r, p in nl.nets[gate] if r in pulldowns}:
-        f.append(f"FET gate net driven by more than the AND output and its pull-down: {sorted(nl.nets.get(gate, []))}")
-    if (g, AND["Y"]) not in nl.nets.get(gate, ()):
-        f.append("FET gate is not driven by the AND gate output")
-    if len(pulldowns) != 1:
-        f.append(f"FET gate has {len(pulldowns)} pull-downs to GND (want 1)")
+    # coil- -> top FET -> mid -> bottom FET -> GND, the mid node holding nothing else
+    top = [q for q in qs if nl.net_of(q, FET["D"]) == minus]
+    if len(top) != 1:
+        f.append(f"coil- must reach exactly one FET drain, reaches {top}")
+        return f
+    top = top[0]
+    bottom = next(q for q in qs if q != top)
+    mid = nl.net_of(top, FET["S"])
+    if mid is None or mid in (gnd, minus) or nl.nets[mid] != {(top, FET["S"]), (bottom, FET["D"])}:
+        f.append(f"coil FETs not in series: {top} source net {mid} = {sorted(nl.nets.get(mid, []))}")
+    if nl.net_of(bottom, FET["S"]) != gnd:
+        f.append(f"bottom coil FET {bottom} source is not on GND")
+    sense_top = resistors_to(nl, minus, sense) if sense else []
+    if minus is None or nl.nets[minus] - {(r, RELAY["COIL-"]) for r in ks} - {(top, FET["D"])} \
+            - {(d, DIODE["A"]) for d in fly} - set(sense_top[:1]):
+        f.append(f"coil- net holds more than coils, FET drain, flyback diode and the coil-sense resistor: "
+                 f"{sorted(nl.nets.get(minus, []))}")
+
+    gates = {q: nl.net_of(q, FET["G"]) for q in qs}
+    by_and = [q for q in qs if (g, AND["Y"]) in nl.nets.get(gates[q], ())]
+    if len(by_and) != 1:
+        f.append(f"exactly one coil FET gate must be the AND gate output, got {by_and}")
+        return f
+    q_and = by_and[0]
+    q_en2 = next(q for q in qs if q != q_and)
+    if gates[q_and] == gates[q_en2]:
+        f.append("both coil FETs share one gate net (not independently gated)")
+    for q in qs:
+        if gates[q] is None or len(resistors_to(nl, gates[q], gnd)) != 1:
+            f.append(f"{q} gate has {len(resistors_to(nl, gates[q], gnd)) if gates[q] else 0} pull-downs to GND (want 1)")
+
+    gate = gates[q_and]
+    pulldowns = {x for x in resistors_to(nl, gate, gnd)}
+    if nl.nets[gate] - {(q_and, FET["G"]), (g, AND["Y"])} - pulldowns:
+        f.append(f"FET gate net driven by more than the AND output and its pull-down: {sorted(nl.nets[gate])}")
+
+    # the other gate: pull-down plus one series resistor from PC8, PC8's net holding nothing else
+    gate2 = gates[q_en2]
+    en2 = nl.net_of(u, MCU["PC8"])
+    series = resistors_to(nl, gate2, en2) if gate2 and en2 else []
+    if len(series) != 1 or nl.nets[gate2] - {(q_en2, FET["G"])} - set(resistors_to(nl, gate2, gnd)) - set(series):
+        f.append(f"{q_en2} gate must be PC8 through one series resistor plus its pull-down: "
+                 f"{sorted(nl.nets.get(gate2, []))}")
+    elif nl.nets[en2] != {(u, MCU["PC8"]), (series[0][0], other_pin(nl, *series[0])[0])}:
+        f.append(f"RELAY_EN2 (PC8) net holds more than PC8 and the series resistor: {sorted(nl.nets[en2])}")
+
     if nl.net_of(g, AND["VCC"]) != v33 or nl.net_of(g, AND["GND"]) != gnd:
         f.append("AND gate not powered from 3V3/GND")
 
@@ -308,6 +360,59 @@ def check_coil_driver(nl):
         f.append(f"watchdog WDI must be driven by the MCU kick pin only: {sorted(nl.nets.get(kick, []))}")
     if nl.net_of(w, WDT["VDD"]) != v33 or nl.net_of(w, WDT["GND"]) != gnd:
         f.append("watchdog not powered from 3V3/GND")
+    return f
+
+
+def check_coil_sense(nl):
+    """PB0 (ADC1_IN8) reads the coils' low side through a divider and nothing
+    else: one resistor from coil-, one to GND, at most one filter cap to GND.
+    The buck's 5.54 V maximum must read under 90 % of 3.3 V and its 5.11 V
+    minimum above 1 V, so released (~5 V) and energized (~0 V) stay apart."""
+    f = []
+    ks = nl.find("G6K-2F-Y")
+    u = single(nl, "STM32F413", f, "MCU")
+    if not ks or not u:
+        return f + ([] if ks else ["no G6K-2F-Y relay"])
+    gnd, minus = nl.net_of("J1", "1"), nl.net_of(ks[0], RELAY["COIL-"])
+    sense = nl.net_of(u, MCU["PB0"])
+    if sense is None:
+        return ["COIL_SENSE (PB0) unconnected"]
+    top, bot = resistors_to(nl, sense, minus), resistors_to(nl, sense, gnd)
+    caps = [(r, p) for r, p in nl.nets[sense] if nl.comps[r]["footprint"].startswith("Capacitor_SMD:")
+            and other_pin(nl, r, p)[1] == gnd]
+    if len(top) != 1 or len(bot) != 1 or len(caps) > 1 or \
+            nl.nets[sense] - {(u, MCU["PB0"])} - set(top) - set(bot) - set(caps):
+        f.append(f"COIL_SENSE must be one resistor from coil-, one to GND and a cap: {sorted(nl.nets[sense])}")
+        return f
+    rt, rb = ohms(nl.comps[top[0][0]]["value"]), ohms(nl.comps[bot[0][0]]["value"])
+    if not rt or not rb:
+        return [f"COIL_SENSE divider values unreadable: {top[0][0]}, {bot[0][0]}"]
+    k = rb / (rt + rb)
+    if 5.54 * k > 0.9 * 3.3 or 5.11 * k < 1.0:
+        f.append(f"COIL_SENSE divider {rt:g}/{rb:g} reads {5.54 * k:.2f} V at 5.54 V, {5.11 * k:.2f} V at 5.11 V")
+    if rt * rb / (rt + rb) > 50e3:
+        f.append(f"COIL_SENSE source impedance {rt * rb / (rt + rb):g} ohm is too high for the ADC")
+    return f
+
+
+def check_bootloader_pins(nl):
+    """ROM bootloader (AN2606 Rev 71 sec. 4.3, table 88): USART1_RX (PA10) and
+    I2C3_SDA (PB4, its SCL is CAN3_RX) are held high by a pull-up to 3V3 so they
+    can't select an interface by noise; CAN2_TX (PB13), driven push-pull by the
+    bootloader's CAN2, drives nothing."""
+    f = []
+    u = single(nl, "STM32F413", f, "MCU")
+    if not u:
+        return f
+    v33 = nl.net_of(u, "19")
+    for name in ("PA10", "PB4"):
+        net = nl.net_of(u, MCU[name])
+        pu = resistors_to(nl, net, v33) if net else []
+        if len(pu) != 1 or nl.nets[net] != {(u, MCU[name])} | set(pu):
+            f.append(f"{name} (pin {MCU[name]}) must have one pull-up to 3V3 and nothing else: "
+                     f"{sorted(nl.nets.get(net, []))}")
+    if not unconnected(nl, u, PB13):
+        f.append(f"PB13 (pin {PB13}, bootloader CAN2_TX) is connected: {sorted(nl.nodes(u, PB13))}")
     return f
 
 
@@ -434,6 +539,16 @@ def check_mcu_pins(nl):
     if not sense or not any(nl.comps[r]["footprint"].startswith("Resistor_SMD:") and other_pin(nl, r, p)[1] in ign
                             and other_pin(nl, r, p)[1] != sense for r, p in nl.nets[sense]):
         f.append("PA1 (pin 15) is not the IGN divider")
+    # Tag-Connect TC2030 (ARM Cortex pinout) on the SWD signals, SWO on PB3
+    tc = [r for r, c in nl.comps.items() if "TC2030" in c["footprint"]]
+    want_tc = {"VCC": nl.net_of(u, "19"), "SWDIO": nl.net_of(u, MCU["PA13"]), "NRST": nl.net_of(u, MCU["NRST"]),
+               "SWCLK": nl.net_of(u, MCU["PA14"]), "GND": nl.net_of("J1", "1"), "SWO": nl.net_of(u, MCU["PB3"])}
+    if len(tc) != 1:
+        f.append(f"expected one Tag-Connect TC2030 footprint, found {tc}")
+    else:
+        for sig, pin in TC2030.items():
+            if want_tc[sig] is None or nl.net_of(tc[0], pin) != want_tc[sig]:
+                f.append(f"TC2030 pin {pin} ({sig}) is on {nl.net_of(tc[0], pin)}, want {want_tc[sig]}")
     # no two signal pins of the table share a net
     nets = {}
     for name, pin in MCU.items():
@@ -444,8 +559,8 @@ def check_mcu_pins(nl):
     return f
 
 
-CHECKS = [check_passthrough, check_box_side, check_relay, check_can_lines,
-          check_failsafe_termination, check_coil_driver, check_usb_isolation, check_mcu_pins]
+CHECKS = [check_passthrough, check_box_side, check_relay, check_can_lines, check_failsafe_termination,
+          check_coil_driver, check_coil_sense, check_usb_isolation, check_mcu_pins, check_bootloader_pins]
 
 
 def run(nl):
