@@ -94,7 +94,10 @@ class Grid:
                         hole = Point(_xy(p.GetPosition())).buffer(K.ToMM(p.GetDrillSize().x) / 2)
                         items.append((-2, hole.buffer(B.JLC["hole_clearance"] - clear)))
                     elif p.IsOnLayer(lay):
-                        items.append((p.GetNetCode() or -2, _poly(p, lay)))
+                        g = _poly(p, lay)
+                        if fp.GetReference() == "J4":   # Tag-Connect's pad spacing (checks/layout.py check_tag_connect)
+                            g = g.buffer(B.TC2030_CLEAR - clear)
+                        items.append((p.GetNetCode() or -2, g))
             for t in b.GetTracks():
                 if t.IsOnLayer(lay):
                     items.append((t.GetNetCode() or -2, _poly(t, lay)))

@@ -293,10 +293,14 @@ LATE = {
     "R26": (23.25, 30.0, 270),
     "R25": (34.3, 39.55, 180),
     # ignition sense filter at PA1 (pin 15): C34 just below the left pin row,
-    # R18 and the clamp D12 left of it under the crystal
+    # R18 and the clamp D12 left of it under the crystal, D12 right of the
+    # Tag-Connect plug's face (board.TC2030_HEAD)
     "C34": (15.62, 46.3, 90),
-    "R18": (12.0, 45.1, 90),
-    "D12": (10.0, 45.5, 270),
+    "R18": (12.75, 45.1, 90),
+    "D12": (10.7, 45.5, 270),
+    "C11": (12.95, 42.9, 0),     # HSE load cap, 0.15 mm right so D12's courtyard clears it
+    # NRST pull-up, flat between the SWD pads' top row and the plug's face
+    "R1": (7.4, 43.5, 0),
     # the status LED and its resistor, stacked flat at the bottom edge
     "R4": (13.5, 47.5, 0),
     "D1": (14.0, 49.0, 0),

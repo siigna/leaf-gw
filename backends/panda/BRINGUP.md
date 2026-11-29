@@ -177,5 +177,10 @@ first, or it resets the MCU after 50 ms and hides the external watchdog.
 ## 8. Done
 
 - [ ] Temperature: after 10 minutes engaged, nothing hotter than warm.
+- [ ] Buck margin: with all three CAN buses busy and both relays energized,
+  measure U7's case (thermocouple or IR on its top) at room temperature. The
+  junction runs a few degrees above the case; add (70 °C − room) to it for the
+  hot-cabin case, and it must stay under 125 °C. If it doesn't, keep the board
+  out of direct sun and off the dash.
 - [ ] Record the board number, the currents and rail voltages, and any
       deviation, in the tracker before the board goes anywhere near a car.

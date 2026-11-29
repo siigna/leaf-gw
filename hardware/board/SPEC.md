@@ -144,7 +144,9 @@ TP1–TP5 (SWDIO, SWCLK, NRST, 3V3, GND) stay. J4 is a Tag-Connect TC2030-NL
 footprint (`Connector:Tag-Connect_TC2030-IDC-NL_2x03_P1.27mm_Vertical`, six
 pads plus three NPTH alignment holes, no BOM line) for a TC2030-CTX-NL cable,
 standard ARM Cortex pinout: 1 VCC (3V3), 2 SWDIO, 3 NRST, 4 SWCLK, 5 GND,
-6 SWO (PB3). Keep its keep-out on both sides free of parts.
+6 SWO (PB3). Keep its keep-out on both sides free of parts, the plug's
+9.9 × 6.1 mm face centred on it free of every part but flat test pads, and
+other nets' tracks 0.508 mm from its pads (`check_tag_connect`).
 
 ### CAN
 

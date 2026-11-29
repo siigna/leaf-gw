@@ -459,12 +459,16 @@ def passthrough(pad):
     V = [("IGN", (x, 8.4)) for x in IGN_UP + F1_TAP] + [("BUS2_LOOP_15", (6.6, 16.5)),
          ("VIN12_12", (67.2, 18.5)), ("VIN12_10", (67.2, 20.5)),
          ("VIN12_12", (66.35, 18.5)), ("VIN12_10", (66.35, 20.5))]    # two vias on each hop
-    V += [("RELAY_COIL_LO", q) for q in K2_COIL_VIAS] + [("GND", J4_GND_VIA), ("RELAY_GATE", RELAY_GATE_VIA)]
+    V += [("RELAY_COIL_LO", q) for q in K2_COIL_VIAS] + [("GND", J4_GND_VIA), ("NRST", J4_NRST_VIA),
+                                                         ("RELAY_GATE", RELAY_GATE_VIA)]
+    V += [("GND", q) for q in U7_GND_VIAS]
     V += [("+5V_SYS", q) for q in U4_VCC_HOP]
     return T, V
 
 
 J4_GND_VIA = (8.55, 47.6)    # outside the Tag-Connect head's via-free courtyard
+J4_NRST_VIA = (8.6, 49.2)
+U7_GND_VIAS = ((38.86, 5.55), (38.86, 6.45))   # 0.9 mm apart, 0.17 mm ring to pad clear of every U7 pad
 RELAY_GATE_VIA = (12.75, 23.9)
 U4_VCC_HOP = ((19.6, 7.55), (19.6, 10.0))   # the In2 hop's two vias (2.45 mm, inside board.IN2_HOP_MAX)
 
@@ -537,8 +541,8 @@ POWER_LINKS = [
     ("RELAY_MID", 0.4, [("Q2", "3"), (15.05, 24.75), ("Q1", "2")]),
     # PA1's filter at the pin: out past pin 16 to C34, on to R18 and the clamp D12
     ("IGN_SENSE", 0.2, [("U1", "15"), (16.25, 44.75), (16.25, 46.78), ("C34", "1")]),
-    ("IGN_SENSE", 0.2, [("C34", "1"), (15.15, 46.4), (12.0, 46.4), ("R18", "1")]),
-    ("IGN_SENSE", 0.2, [(12.0, 46.4), (10.6, 46.4), ("D12", "2")]),
+    ("IGN_SENSE", 0.2, [("C34", "1"), (15.15, 46.4), (12.75, 46.4), ("R18", "1")]),
+    ("IGN_SENSE", 0.2, [(12.75, 46.4), (11.55, 46.4), ("D12", "2")]),
     ("COIL_SENSE", 0.2, [("U1", "26"), (23.75, 48.6), ("C35", "1")]),   # PB0's 10 nF
     # VCAP's cap under its pin, its GND pad straight up to the GND pin beside it
     # (no via fits between the pin row and the cap)
@@ -556,8 +560,15 @@ POWER_LINKS = [
     # SWDIO from its test pad down between TP4 and TP5 to the Tag-Connect pad:
     # left to freerouting it hugged the board edge, where the GND stitching goes
     ("SWDIO", 0.2, [("TP1", "1"), (2.95, 42.55), (2.95, 46.3), ("J4", "2")]),
-    # the Tag-Connect GND pad out between its two right-hand guide holes to its via
-    ("GND", 0.25, [("J4", "5"), (6.4, 47.6), J4_GND_VIA]),
+    # The Tag-Connect pads keep board.TC2030_CLEAR from other nets' copper, so
+    # their two inner pads leave on fixed lines: GND (5) right between the two
+    # right-hand guide holes, its turn far enough right to clear pad 6; NRST (3)
+    # straight down, then right under pad 5 and the lower hole to its via
+    ("GND", 0.25, [("J4", "5"), (6.75, 47.6), J4_GND_VIA]),
+    ("NRST", 0.17, [("J4", "3"), (4.5, 49.5), (8.3, 49.5), J4_NRST_VIA]),
+    # U7 has no exposed pad: its heat leaves through the pins, GND (2) most of
+    # all. Two GND vias to In1 between its pad rows, instead of the fanout's one.
+    ("GND", 0.25, [("U7", "2"), U7_GND_VIAS[1], U7_GND_VIAS[0]]),
 ]
 
 

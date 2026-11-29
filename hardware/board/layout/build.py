@@ -1508,6 +1508,7 @@ def build_routed(route=True):
     if route:
         n = drop_dangling(b)
         print(f"dangling vias/tracks removed: {n}")
+        print(f"off-centre via joins given a stub: {join_via_ends(b)}")
         fill(b)
         e, i, c = stitch_gnd(b, nets)   # last: removing a track reshapes the pour islands
         print(f"GND stitching: {e} edge vias, {i} island vias, {c} islands cut out")
@@ -1543,6 +1544,35 @@ def validate(path):
             if ln.startswith("FAIL") and i + 1 < len(lines):
                 print("   ", ln.split()[1], lines[i + 1].strip())
     return bad
+
+
+def join_via_ends(b):
+    """A track end that lands inside a via's ring but off its centre (freerouting
+    leaves these) connects only through the overlap; run a stub of the track's
+    width from that end to the via's centre. The stub stays inside the copper the
+    two already make, so no clearance changes. Returns the number of stubs."""
+    vias = {}
+    for v in b.GetTracks():
+        if v.GetClass() == "PCB_VIA":
+            vias.setdefault(v.GetNetCode(), []).append(v)
+    stubs = []
+    for t in b.GetTracks():
+        if t.GetClass() != "PCB_TRACK":
+            continue
+        for e in (t.GetStart(), t.GetEnd()):
+            for v in vias.get(t.GetNetCode(), []):
+                d = (e - v.GetPosition()).EuclideanNorm()
+                if mm(0.005) < d < v.GetWidth(t.GetLayer()) / 2 and v.IsOnLayer(t.GetLayer()):
+                    stubs.append((t, K.VECTOR2I(e.x, e.y), v.GetPosition()))
+    for t, e, c in stubs:
+        s = K.PCB_TRACK(b)
+        s.SetStart(e)
+        s.SetEnd(K.VECTOR2I(c.x, c.y))
+        s.SetWidth(t.GetWidth())
+        s.SetLayer(t.GetLayer())
+        s.SetNet(t.GetNet())
+        b.Add(s)
+    return len(stubs)
 
 
 def drop_dangling(b):

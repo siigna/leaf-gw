@@ -380,7 +380,13 @@ these class widths keep a necked track at or above 0.127 mm and 0.5 mm.
      (centre to centre) of SWDIO, SWCLK or SWO on their layer;
    - test pad labels: every test pad's label is nearer its own pad than any
      other test pad, by 0.5 mm edge to edge and centre to centre (the build
-     places them under the same rule).
+     places them under the same rule);
+   - Tag-Connect: no courtyard under the TC2030 plug's 9.9 × 6.1 mm face
+     centred on J4 (flat test pads aside), and no other net's F.Cu track
+     within 0.508 mm of a J4 pad (Tag-Connect's rule).
+   - via joins: every track end inside a via of its net sits on the via's
+     centre, or a stub runs from it to the centre (the build adds these
+     where freerouting leaves an end off-centre).
 5. **Mutation tests** (`checks/test_layout_mutations.py`). Each test loads the
    real board, breaks it in memory and asserts that its check fails for the
    intended reason:
@@ -425,6 +431,8 @@ these class widths keep a necked track at or above 0.127 mm and 0.5 mm.
    | K2's NO_B link to JP4 removed | termination |
    | a SWDIO track 0.32 mm beside IGN_SENSE's longest run | sense lines |
    | the "5V SYS" label moved next to TP7 | test pad labels |
+   | R1 moved back under the Tag-Connect plug / a track 0.3 mm from J4.6 | Tag-Connect |
+   | Q1's gate track end moved 0.2 mm off its via's centre | via joins |
    | a CAN0_H stub run into CAN0_L, saved and run through `kicad-cli pcb drc` | DRC |
 
    The unmutated board must pass every check.

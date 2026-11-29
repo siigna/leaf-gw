@@ -384,6 +384,58 @@ def check_keepouts(bd):
     return f
 
 
+def check_via_joins(bd):
+    """Every track end inside a via of its net sits on the via's centre, or a
+    stub of its net and layer runs from that end to the centre (build.join_via_ends):
+    an end left off-centre joins only through the copper overlap."""
+    f = []
+    near = lambda p, q: math.dist(p, q) <= 0.005   # noqa: E731
+    segs = {}
+    for t in bd.tracks():
+        segs.setdefault((t.GetNetCode(), t.GetLayer()), []).append((xy(t.GetStart()), xy(t.GetEnd())))
+    for v in bd.vias():
+        c = xy(v.GetPosition())
+        for layer in (K.F_Cu, K.In1_Cu, K.In2_Cu, K.B_Cu):
+            if not v.IsOnLayer(layer):
+                continue
+            r = K.ToMM(v.GetWidth(layer)) / 2
+            ss = segs.get((v.GetNetCode(), layer), [])
+            for e in {e for sg in ss for e in sg if 0.005 < math.dist(e, c) < r}:
+                if not any((near(p, e) and near(q, c)) or (near(q, e) and near(p, c)) for p, q in ss):
+                    f.append(f"{v.GetNetname()} track on {K.LayerName(layer)} ends {math.dist(e, c):.2f} mm "
+                             f"off the centre of its via at ({c[0]:.2f}, {c[1]:.2f})")
+    return f
+
+
+def check_tag_connect(bd):
+    """The TC2030 plug sits flat: no courtyard but flat test pads under its face
+    (board.TC2030_HEAD, centred on J4). Its pogo pins land clear: no other net's
+    track or via within board.TC2030_CLEAR of a J4 pad."""
+    f = []
+    j4 = bd.fps["J4"]
+    cx, cy = xy(j4.GetPosition())
+    w, h = B.TC2030_HEAD
+    head = box(cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2)
+    for r, fp in bd.fps.items():
+        if r == "J4" or re.fullmatch(r"TP\d+", r):
+            continue
+        c = polyset_to_shapely(fp.GetCourtyard(K.F_CrtYd))
+        if not c.is_empty and c.intersection(head).area > 1e-6:
+            f.append(f"{r} is under the Tag-Connect plug face ({c.intersection(head).area:.2f} mm^2)")
+    pads = [(p.GetNumber(), p.GetNetname(), pad_copper(p, K.F_Cu)) for p in j4.Pads()
+            if p.GetAttribute() != K.PAD_ATTRIB_NPTH]
+    for t in bd.pcb.GetTracks():
+        if not t.IsOnLayer(K.F_Cu):
+            continue
+        g = item_shape(t, K.F_Cu)
+        for n, net, pc in pads:
+            d = g.distance(pc)
+            if t.GetNetname() != net and d < B.TC2030_CLEAR - TOL:
+                f.append(f"{t.GetNetname()} {t.GetClass()[4:].lower()} {d:.2f} mm from J4.{n} ({net}),"
+                         f" under {B.TC2030_CLEAR}")
+    return f
+
+
 # --- safety net, on copper ------------------------------------------------------
 
 def copper_islands(bd):
@@ -1083,7 +1135,7 @@ CHECKS = [check_parity, check_top_side, check_pairs, check_mismatch, check_refer
           check_12v_width, check_keepouts, check_copper_safety, check_silk, check_pin_labels, check_in2,
           check_via_pads, check_polarity_marks, check_power_vias, check_gnd_stitching, check_12v_off_mcu,
           check_switch_node_clear, check_buck_group, check_buck_loop, check_decoupling, check_termination,
-          check_sense_runs, check_tp_labels]
+          check_sense_runs, check_tp_labels, check_tag_connect, check_via_joins]
 
 
 def run(bd):

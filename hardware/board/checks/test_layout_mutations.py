@@ -353,6 +353,27 @@ class Mutations(unittest.TestCase):
             add_track(bd, "VIN_PROT", pt(x - 8, y - 7), pt(x + 8, y - 7), 0.5)
         self.bites(L.check_12v_off_mcu, m, "VIN_PROT track")
 
+    # Tag-Connect
+    def test_part_under_tag_connect(self):
+        self.bites(L.check_tag_connect, lambda bd: bd.fps["R1"].SetPosition(pt(6.6, 44.1)),
+                   "R1 is under the Tag-Connect plug face")
+
+    def test_track_by_tag_connect_pad(self):
+        def m(bd):
+            x, y = L.xy(bd.pad("J4", "6").GetPosition())   # 0.3 mm below pad 6's edge, the old GND line
+            add_track(bd, "SWCLK", pt(x + 0.4, y + 0.394 + 0.3 + 0.1), pt(x + 1.0, y + 0.394 + 0.3 + 0.1), 0.2)
+        self.bites(L.check_tag_connect, m, "mm from J4.6 (SWO)")
+
+    # via joins
+    def test_track_end_off_via_centre(self):
+        def m(bd):
+            v = next(v for v in bd.vias("RELAY_GATE") if v.IsLocked())
+            c = v.GetPosition()
+            t = next(t for t in bd.tracks("RELAY_GATE") if t.GetStart() == c or t.GetEnd() == c)
+            e = K.VECTOR2I(c.x + mm(0.2), c.y)
+            t.SetStart(e) if t.GetStart() == c else t.SetEnd(e)
+        self.bites(L.check_via_joins, m, "off the centre of its via")
+
     # safety net on copper
     def test_short_across_relay(self):
         def m(bd):

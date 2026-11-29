@@ -188,6 +188,11 @@ SW_QUIET = 0.3
 
 # Connector mating keepout: no other courtyard within the header body grown by this.
 HEADER_KEEPOUT = 0.5
+# Tag-Connect TC2030-CTX-NL plug face, centred on J4 (TC2030-IDC-NL drawing,
+# sheet 2: 0.39 x 0.24 in): no other part's courtyard under it (flat test pads
+# aside); and Tag-Connect's 0.020 in from its pads to any other net's copper.
+TC2030_HEAD = (9.9, 6.1)
+TC2030_CLEAR = 0.508
 # USB-C: receptacle front within this of the bottom edge; plug overmold zone
 # (USB Type-C spec max overmold width 12.35 mm) free of courtyards near the edge.
 USB_EDGE_TOL = (-0.1, 0.6)
