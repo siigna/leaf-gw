@@ -6,7 +6,7 @@ sequenceDiagram
   participant PA as panda<br/>safety
   participant GW as leaf-gw<br/>gw_engine
   participant AD as ADAS unit
-  participant AB as ABS / VCM
+  participant AB as CCM (brakes behind it)
 
   Note over OP,AB: Lateral is a separate path: OP → panda → V-CAN → EPS,<br/>it does NOT pass through the gateway. Below is longitudinal only.
   Note over AD,AB: The stock ADAS unit is never<br/>silenced — it keeps emitting its<br/>own 0x2B0 / 0x1C3 the whole time.
@@ -24,7 +24,7 @@ sequenceDiagram
 
     alt openpilot fresh (< 50 ms) AND engaged
       Note over GW,AB: arbitration — forward whichever<br/>side commands MORE braking (op vs stock)
-      GW->>AB: substituted 0x2B0 / 0x1C3<br/>(chassis side → ABS)
+      GW->>AB: substituted 0x2B0 / 0x1C3<br/>(CCM side, the CCM drives the brakes<br/>on Chassis CAN 1)
     else stale / disengaged
       GW->>AB: stock frame forwarded unchanged
     end

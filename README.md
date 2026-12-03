@@ -34,37 +34,44 @@ flowchart TB
     direction TB
     ADAS["ADAS unit<br/>ProPILOT / ICC / AEB"]
     RADAR["radar + camera"]
+    CGW["6CH CAN gateway"]
+    CCM["chassis control module"]
     EPS["EPS steering"]
-    VCM["VCM"]
-    ABS["ABS actuator"]
+    ABS["ABS actuator ·<br/>electric brake unit"]
     RADAR --- ADAS
   end
 
-  VCAN{{"V-CAN<br/>(steering + openpilot 0x2B0/0x1C3)"}}
-  ITS{{"ITS-CAN"}}
-  ICA{{"Chassis CAN · ADAS side"}}
-  ICB{{"Chassis CAN · chassis side"}}
+  VCAN{{"V-CAN (the ESM's ADAS CAN)<br/>(steering + openpilot 0x2B0/0x1C3)"}}
+  ITS{{"ITS CAN 1"}}
+  ICA{{"Chassis CAN 2 · ADAS side"}}
+  ICB{{"Chassis CAN 2 · CCM side"}}
+  CC1{{"Chassis CAN 1"}}
 
-  %% V-CAN is shared: panda already sits here. Steering goes to EPS; openpilot's
-  %% real 0x2B0/0x1C3 ride the same bus and the interceptor reads them on CAN3 (a tap).
-  PANDA -->|steering| VCAN --> EPS
+  %% V-CAN is shared: panda already sits here. It runs ADAS unit <-> 6CH CAN gateway;
+  %% EPS is on Chassis CAN 1 (ESM), so steering reaches it through the car's gateways
+  %% (route not traced). openpilot's real 0x2B0/0x1C3 ride V-CAN too, and the
+  %% interceptor reads them on CAN3 (a tap).
+  PANDA -->|steering| VCAN --> CGW
+  CGW -.->|route not traced| EPS
   PANDA ==>|0x2B0 / 0x1C3 · bus 2| VCAN
   VCAN ==>|CAN3 tap| CORE
   ADAS --- VCAN
-  %% ADAS private sensor bus
+  %% ADAS private sensor bus: the front radar (distance sensor) is on it
   ADAS --- ITS
   RADAR -.-> ITS
-  %% stock request in -> arbitrated -> out to the brakes
+  %% stock request in -> arbitrated -> out. Chassis CAN 2 has two nodes, ADAS and the
+  %% CCM (ESM); the brakes sit behind the CCM on Chassis CAN 1.
   ADAS -->|0x2B0 / 0x1C3| ICA --> CORE
-  CORE -->|0x2B0 / 0x1C3| ICB --> ABS
-  ICB --> VCM
+  CORE -->|0x2B0 / 0x1C3| ICB --> CCM
+  CCM --- CC1 --> ABS
+  EPS --- CC1
   %% hardware fail-open
   ICA -. bypass on reset .-> RELAY -.-> ICB
 
   classDef bus fill:#fff6d5,stroke:#b59a00
   classDef ic fill:#fde8e8,stroke:#cc6666
   classDef relay fill:#fdd6d6,stroke:#cc0000
-  class VCAN,ITS bus
+  class VCAN,ITS,CC1 bus
   class ICA,ICB ic
   class RELAY relay
 ```
@@ -82,7 +89,7 @@ sequenceDiagram
   participant PA as panda<br/>safety
   participant GW as leaf-gw<br/>gw_engine
   participant AD as ADAS unit
-  participant AB as ABS / VCM
+  participant AB as CCM (brakes behind it)
 
   Note over OP,AB: Lateral is a separate path: OP → panda → V-CAN → EPS,<br/>it does NOT pass through the gateway. Below is longitudinal only.
   Note over AD,AB: The stock ADAS unit is never<br/>silenced — it keeps emitting its<br/>own 0x2B0 / 0x1C3 the whole time.
@@ -100,7 +107,7 @@ sequenceDiagram
 
     alt openpilot fresh (< 50 ms) AND engaged
       Note over GW,AB: arbitration — forward whichever<br/>side commands MORE braking (op vs stock)
-      GW->>AB: substituted 0x2B0 / 0x1C3<br/>(chassis side → ABS)
+      GW->>AB: substituted 0x2B0 / 0x1C3<br/>(CCM side, the CCM drives the brakes<br/>on Chassis CAN 1)
     else stale / disengaged
       GW->>AB: stock frame forwarded unchanged
     end
