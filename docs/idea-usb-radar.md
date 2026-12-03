@@ -43,9 +43,16 @@ talks to the ADAS unit (`docs/esm-findings.md`).
    captures before any of this is worth building.
 5. **A free USB port on the comma:** there is one. Per Sathans (Discord,
    2026-12-03), the comma 3X and comma four both have an extra USB port, used
-   for "chestnut", and it should take an Ocelot or second panda too. Not yet
-   checked here: that a panda-type device on that port enumerates as a USB
-   panda, which still leaves cost 1 (pandad talks to one panda).
+   for "chestnut", and it should take an Ocelot or second panda too.
+   "Chestnut" appears to be the USB GPU accessory: tinygrad's
+   [asm2464pd-firmware](https://github.com/tinygrad/asm2464pd-firmware)
+   (read at aa25d20) drives a GPU over USB through an ASM2464PD
+   USB4-to-PCIe bridge (`USBGPU.md`); the name itself isn't in that repo. So
+   the gateway would share the port with it, and needs a hub if both are
+   used. The gateway is a full-speed (12 Mbit/s) device; a GPU wants the
+   port's full USB3 bandwidth, so the hub must not slow the GPU's link. Not
+   yet checked here: that a panda-type device on that port enumerates as a
+   USB panda, which still leaves cost 1 (pandad talks to one panda).
 
 ## Staging
 
