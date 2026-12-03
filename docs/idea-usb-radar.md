@@ -41,7 +41,11 @@ talks to the ADAS unit (`docs/esm-findings.md`).
    brings to the 18-pin box. Rev A would need a bodge; rev B a tap connector.
 4. **No Leaf radar DBC.** The radar's target messages have to be decoded from
    captures before any of this is worth building.
-5. **A free USB port on the comma four:** not checked.
+5. **A free USB port on the comma:** there is one. Per Sathans (Discord,
+   2026-12-03), the comma 3X and comma four both have an extra USB port, used
+   for "chestnut", and it should take an Ocelot or second panda too. Not yet
+   checked here: that a panda-type device on that port enumerates as a USB
+   panda, which still leaves cost 1 (pandad talks to one panda).
 
 ## Staging
 
