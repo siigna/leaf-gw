@@ -4,12 +4,15 @@ Today transceiver 3 taps V-CAN (ADAS CAN, M2 1/2) to read openpilot's
 0x2B0 / 0x1C3 commands. Two ways to get the commands to the gateway without
 that tap, which would leave transceiver 3 free to listen to **ITS CAN 1**
 (M2 6/7), where the front radar (distance sensor) talks to the ADAS unit
-(`docs/esm-findings.md`). Both suggested by Sathans on Discord: USB on
-2026-12-03, private IDs on Chassis CAN 2 on 2026-12-04.
+(`docs/esm-findings.md`). All suggested by Sathans on Discord: USB on
+2026-12-03, private IDs on Chassis CAN 2 and the radar sent back the same way
+on 2026-12-04.
 
-**Option A, private IDs on Chassis CAN 2, is preferred**: it works on rev A
-hardware as built and needs no USB. Option B, USB, is kept below for the
-record.
+**Plan: one CAN link to the comma, no USB.** Option A (commands in under
+private IDs on Chassis CAN 2) works on rev A hardware as built. Rev B adds the
+radar: transceiver 3 listens to ITS CAN 1 and the gateway forwards the radar's
+frames to the comma under private IDs on the same bus. Option B, USB, is
+dropped (comma no longer sells USB pandas) and kept below only for the record.
 
 ## Why free CAN3 at all
 
@@ -58,9 +61,44 @@ gateway. Required with this option:
 still needs rev B's ITS-CAN tap; option A can be the command path on rev A
 anyway, with transceiver 3 listening to V-CAN or idle.
 
-## Option B: commands over USB
+## Rev B: the radar back to the comma over Chassis CAN 2
 
-Connect the gateway to the comma by USB as a second panda and send the
+Transceiver 3 moves from V-CAN to ITS CAN 1 (M2 6 / 7, ADAS unit ↔ front
+radar ↔ terminator E58). The gateway forwards the radar's frames onto the
+car-side half of Chassis CAN 2, where the comma reads them on bus 1, and a
+Leaf `radar_interface` in opendbc turns them into tracks.
+
+- **Listen-only on ITS.** Transceiver 3's CAN controller runs in silent mode:
+  no ACKs, no frames. ITS CAN 1 is already terminated at both ends (inside
+  the ADAS unit and E58), so the tap adds no terminator.
+- **Forward only the radar's target IDs, re-numbered into a private range,**
+  not the whole bus (the lane camera's traffic is on ITS too).
+- **The brake frames always win.** Chassis CAN 2 carries about 350 frames/s
+  today (0x1C3 / 0x2B0 at 100 Hz, 0x288 / 0x28E / 0x28F at 50 Hz), roughly 9 %
+  at 500 kbit/s and about 130 bits a frame (bit rate not yet confirmed from
+  the logs). Forwarded frames get IDs numbered above 0x2B0 / 0x1C3 and above
+  the command IDs, so they lose arbitration to all of them, plus a rate cap so
+  the bus stays well under half load. The radar's own frame rate is unknown
+  until the ITS capture.
+- **Gateway down = no radar, not a fault.** If the gateway dies or is in
+  fail-open, the forwarded frames stop; openpilot must fall back to vision
+  only (as today, `radarUnavailable`), not disengage.
+- **The CCM bench check** (option A, item 4) covers these IDs too.
+- **Reaching pins 6 / 7.** comma's harness passes M2 6 / 7 through and never
+  brings them to the 18-pin box. Two ways:
+  - our own car-harness cable (TE 1717112-2 to the ADAS unit, TE 1376103-2 to
+    the car, Molex 501646-1800 to the board) that also carries 6 / 7 onto
+    18-pin positions 10 / 12, which the Nissan A harness leaves unwired; rev B
+    taps 10 / 12 instead of passing them to the box. One harness, but it
+    replaces comma's cable, which bends `hardware/board/SPEC.md`'s "no car or
+    harness modification" requirement;
+  - a small inline Y-adapter at the ADAS connector, with a separate lead to
+    the board. Leaves comma's cable alone, adds a connector pair.
+
+## Option B (dropped): commands over USB
+
+comma no longer sells USB pandas (Sathans, 2026-12-04), which takes away the
+ready-made path this option leaned on. Kept for the record. Connect the gateway to the comma by USB as a second panda and send the
 commands that way. The firmware has a hook for it: `TGW_USB` in
 `backends/panda/README.md` ("a USB control link instead of CAN3"). It would
 also let the comma read the gateway's state directly. Costs:
@@ -90,11 +128,11 @@ also let the comma read the gateway's state directly. Costs:
    yet checked here: that a panda-type device on that port enumerates as a
    USB panda, which still leaves cost 1.
 
-## Common to both
+## Common to every route to the radar
 
 - **Rev A can't reach ITS-CAN.** Transceiver 3 is wired to box pins 16/18.
   ITS CAN 1 is on ADAS M2 6/7, which comma's harness passes through and never
-  brings to the 18-pin box. Rev A would need a bodge; rev B a tap connector.
+  brings to the 18-pin box. Rev A would need a bodge; rev B the tap above.
 - **No Leaf radar DBC.** The radar's target messages have to be decoded from
   captures before the radar part is worth building.
 
@@ -104,7 +142,9 @@ also let the comma read the gateway's state directly. Costs:
    the panda safety patch and the checks above), once the bench shows the CCM
    ignores the private IDs. Until then the V-CAN tap as built.
 2. Read-only spike: capture ITS CAN 1 (Ocelot, listen-only, at M2 6/7) and see
-   whether target distance / relative speed decode. If not, the radar part
-   stops here.
-3. If they do, rev B: transceiver 3 on an ITS-CAN tap connector, a Leaf
-   `radar_interface`. Option B only if option A turns out not to work.
+   whether target distance / relative speed decode, and measure the radar's
+   frame rate (it sets the forwarding budget). If they don't decode, the
+   radar part stops here.
+3. If they do, rev B: transceiver 3 listen-only on ITS CAN 1, the harness
+   choice above, radar frames forwarded under private IDs on Chassis CAN 2,
+   a Leaf `radar_interface`.
