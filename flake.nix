@@ -215,7 +215,7 @@
           packages = [
             pkgs.gcc
             (pkgs.python312.withPackages (ps: with ps; [
-              numpy pycapnp cffi pytest hypothesis parameterized
+              numpy pycapnp zstandard cffi pytest hypothesis parameterized
               tqdm pytest-subtests pytest-xdist pycryptodome
               crcmod smbus2 pyzmq   # StarPilot's opendbc imports openpilot.system.hardware
             ]))

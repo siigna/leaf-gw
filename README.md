@@ -362,6 +362,23 @@ capture Chassis CAN (panda + Cabana, USB-CAN, or `candump`) and feed it the log.
 It checks the `0x1C3` checksum, the `0x2B0` inverse copy, and that the `0x2B0`
 value moves smoothly (a wrong bit order can pass the inverse copy but not that).
 
+A drive the comma has already logged works too: `tools/log2candump.py` turns
+its qlogs or rlogs into candump lines (`nix develop .#openpilot`; it needs
+openpilot's `cereal/` and opendbc's `car/` schema directories, see the script):
+
+```sh
+tools/log2candump.py --cereal $OP/openpilot/cereal --opendbc-car $OPENDBC/opendbc/car \
+    --bus 1 qlog-0.zst qlog-1.zst ... | tools/leaf_iccan_check.py
+```
+
+Bus 1 is Chassis CAN on comma's harness. qlogs keep one CAN batch in about
+20 s: enough for the checksum and inverse copy, so the validator reports
+smoothness as not judged; rlogs (full rate) give the full verdict. On our car's
+first drive (2026-12-03, 40 qlog segments) every `0x1C3` checksum (119) and
+`0x2B0` inverse copy (118) checked out, the `0x2B0` brake marker (T 3415) came
+with the only active `0x1C3` (pressure 168), and the few back-to-back `0x2B0`
+pairs moved 1 or 2 counts.
+
 Our test car (2018 SL, 40 kWh), ECU part/version from Leaf Spy: FRONT CAMERA
 `28438`/`5SA0A`, RADAR `28438`/`5SA0C`, ABS `47660`/`5SA0A`, BRAKE `47880`/`5SA1B`,
 MOTOR CONTROL `292C0`/`5SA1A`. Leaf Spy's short version codes are probably a

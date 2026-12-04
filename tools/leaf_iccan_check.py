@@ -15,6 +15,10 @@ Pure decode. It reads a log; it never touches a bus, so it is safe on any car.
 Input: `candump` output on stdin or a file, either format:
     (1700000000.0) can0 1C3#000000006400FF27
     can0  1C3   [8]  00 00 00 00 64 00 FF 27
+With timestamps, smoothness is judged only on frames under MAX_PAIR_GAP apart,
+so a sparse log (an openpilot qlog keeps one CAN batch in ~20 s) says "not
+judged" instead of failing; tools/log2candump.py turns qlogs/rlogs into this
+format.
 Usage:  candump can0 | leaf_iccan_check.py
         leaf_iccan_check.py capture.log
         leaf_iccan_check.py --self-test
@@ -22,10 +26,12 @@ Usage:  candump can0 | leaf_iccan_check.py
 import re, sys
 
 IDS = {0x1C3: "brake", 0x2B0: "accel"}
+STAMP = re.compile(r"^\s*\(([0-9.]+)\)")
 LINE = re.compile(r"\b([0-9A-Fa-f]{3})(?:#([0-9A-Fa-f]{16})|\s*(?:\[\d\])?\s*((?:[0-9A-Fa-f]{2}[\s]*){8}))")
 
 
 def parse(line):
+    """(id, 8 data bytes, timestamp or None), or None for other frames."""
     m = LINE.search(line)
     if not m:
         return None
@@ -35,7 +41,8 @@ def parse(line):
     hexs = m.group(2) or m.group(3).replace(" ", "")
     if len(hexs) < 16:
         return None
-    return cid, bytes.fromhex(hexs[:16])
+    ts = STAMP.match(line)
+    return cid, bytes.fromhex(hexs[:16]), float(ts.group(1)) if ts else None
 
 
 def ck_1c3(d):
@@ -51,6 +58,8 @@ def dec_1c3(d):
 
 BRAKE_MARKER = 3415   # stock 0x2B0 T while the friction brake is applied
 MAX_P99_STEP = 32     # a real command moves a few counts per 10 ms frame
+MAX_PAIR_GAP = 0.05   # s: with timestamps, only pairs this close say anything about smoothness
+MIN_PAIRS = 20        # fewer close pairs than this: too sparse to judge
 
 
 def dec_2b0(d):
@@ -65,13 +74,15 @@ def run(lines):
     seen = {}
     bad = {0x1C3: 0, 0x2B0: 0}
     n = {0x1C3: 0, 0x2B0: 0}
-    prev = None
+    prev = prev_t = None
+    timed = False
     steps = []   # (step, prev frame, frame) between consecutive non-marker 0x2B0 frames
     for line in lines:
         p = parse(line)
         if not p:
             continue
-        cid, d = p
+        cid, d, t = p
+        timed = timed or t is not None
         n[cid] += 1
         if cid == 0x1C3:
             pressure, active, ok = dec_1c3(d)
@@ -81,9 +92,10 @@ def run(lines):
         else:
             command, accel, active, ok = dec_2b0(d)
             pc = dec_2b0(prev)[0] if prev is not None else None
-            if pc is not None and BRAKE_MARKER not in (pc, command):
+            close = t is None or prev_t is None or abs(t - prev_t) <= MAX_PAIR_GAP
+            if pc is not None and close and BRAKE_MARKER not in (pc, command):
                 steps.append((abs(command - pc), prev.hex(), d.hex()))
-            prev = d
+            prev, prev_t = d, t
             if not ok:
                 bad[cid] += 1
             seen[cid] = f"0x2B0 accel  T={command:4d} active={int(active)} inv-copy={'OK' if ok else 'BAD'}  {d.hex()}"
@@ -96,7 +108,11 @@ def run(lines):
     # A real command can't jump far in one ~10 ms frame: a jumpy signal means the
     # bit order is wrong even when the inverse copy checks out.
     smooth = True
-    if steps:
+    if timed and len(steps) < MIN_PAIRS:
+        smooth = False
+        print(f"0x2B0 smoothness: NOT JUDGED -- only {len(steps)} frame pairs under {MAX_PAIR_GAP * 1000:.0f} ms "
+              f"apart (need {MIN_PAIRS}); the log is too sparse (a qlog?), use a full-rate capture or rlog")
+    elif steps:
         p99 = sorted(st for st, _, _ in steps)[int(len(steps) * 0.99)]
         smooth = p99 <= MAX_P99_STEP
         top = sorted(steps, reverse=True)[:3]
@@ -123,6 +139,32 @@ def self_test():
     # consecutive stock frames across the 0x900 boundary: 3 counts apart, not ~510
     r1, r2 = bytes.fromhex("fd6290ac5b005e03"), bytes.fromhex("007f8fac5b006e06")
     assert dec_2b0(r1)[0] - dec_2b0(r2)[0] == 3 and dec_2b0(r1)[3] and dec_2b0(r2)[3], "field layout"
+    # run(): sparse timed logs are not judged, dense ones are, untimed ones as before
+    import contextlib, io
+    def frame(t_val):
+        inv = (~t_val) & 0xFFF
+        return bytes([inv & 0xFF, ((inv >> 8) << 4) | (t_val & 0xF), t_val >> 4]) + brk[3:]
+    def lines(ts, values):
+        stamp = (lambda t: "") if ts[0] is None else (lambda t: "(%.3f) " % t)
+        out = [stamp(ts[0]) + "can1 1C3#000000006400FF27"]
+        out += [stamp(t) + "can1 2B0#" + frame(v).hex().upper() for t, v in zip(ts, values)]
+        return out
+    def check(src):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = run(src)
+        return rc, buf.getvalue()
+    assert all(dec_2b0(frame(v))[3] and dec_2b0(frame(v))[0] == v for v in (2304, 2600, 3000)), "frame()"
+    smooth = [2400 + i for i in range(30)]
+    jumpy = [2400 + (i % 2) * 400 for i in range(30)]
+    rc, out = check(lines([i * 0.02 for i in range(30)], smooth))
+    assert rc == 0 and "PASS" in out, "dense smooth log should pass\n" + out
+    rc, out = check(lines([i * 0.02 for i in range(30)], jumpy))
+    assert rc == 1 and "BAD" in out, "dense jumpy log should fail smoothness\n" + out
+    rc, out = check(lines([i * 20.5 for i in range(30)], jumpy))
+    assert rc == 1 and "NOT JUDGED" in out and "BAD" not in out, "sparse log: not judged, not BAD\n" + out
+    rc, out = check(lines([None] * 30, jumpy))
+    assert rc == 1 and "BAD" in out, "untimed jumpy log still fails\n" + out
     print("self-test OK")
     return 0
 
