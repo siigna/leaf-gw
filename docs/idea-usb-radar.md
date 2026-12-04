@@ -27,11 +27,12 @@ transceiver 2 and the comma (that's how the comma logged our cars' 0x2B0 /
 0x1C3). So openpilot sends its commands on bus 1 under private IDs, and the
 gateway reads them on transceiver 2. No CAN3 tap, no USB, no hardware change.
 
-**IDs.** Across our car's first three drives (qlogs, about 70 minutes) only
-five IDs appear on bus 1: 0x1C3, 0x288, 0x28E, 0x28F, 0x2B0. Private IDs in
-the 0x6xx range (for example 0x6B0 / 0x6C3) don't collide and lose
-arbitration to every car frame. qlogs are sparse, so confirm the ID list on an
-rlog before choosing.
+**IDs.** Only five IDs appear on bus 1: 0x1C3 and 0x2B0 at about 100 Hz,
+0x288, 0x28E and 0x28F at about 50 Hz. Seen across our car's first three
+drives (qlogs, about 70 minutes) and confirmed at full rate on the rlogs of
+three segments of the first drive (2026-12-04). Private IDs in the 0x6xx range
+(for example 0x6B0 / 0x6C3) don't collide and lose arbitration to every car
+frame.
 
 **The trade-off.** The current design keeps the comma from *transmitting* on
 the brake-side bus (README: "it never puts the comma on Chassis CAN"). The

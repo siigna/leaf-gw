@@ -377,7 +377,10 @@ smoothness as not judged; rlogs (full rate) give the full verdict. On our car's
 first drive (2026-12-03, 40 qlog segments) every `0x1C3` checksum (119) and
 `0x2B0` inverse copy (118) checked out, the `0x2B0` brake marker (T 3415) came
 with the only active `0x1C3` (pressure 168), and the few back-to-back `0x2B0`
-pairs moved 1 or 2 counts.
+pairs moved 1 or 2 counts. The rlogs of three of its segments with braking in
+them (18, 19, 22) give the full verdict: **PASS**. 17 969 frames of each id, no
+checksum or inverse-copy failure, `0x2B0` p99 step 6 counts (largest 19),
+427 active `0x1C3` frames up to pressure 553.
 
 Our test car (2018 SL, 40 kWh), ECU part/version from Leaf Spy: FRONT CAMERA
 `28438`/`5SA0A`, RADAR `28438`/`5SA0C`, ABS `47660`/`5SA0A`, BRAKE `47880`/`5SA1B`,
