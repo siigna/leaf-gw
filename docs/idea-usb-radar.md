@@ -63,6 +63,10 @@ anyway, with transceiver 3 listening to V-CAN or idle.
 
 ## Rev B: the radar back to the comma over Chassis CAN 2
 
+`docs/rev-b.md` now puts the ITS listener on a separate features MCU (an
+ESP32-C6 with two CAN controllers) that hands the radar data to the gateway,
+which sends it to the comma as below; the F413 then needs no ITS transceiver.
+
 Transceiver 3 moves from V-CAN to ITS CAN 1 (M2 6 / 7, ADAS unit ↔ front
 radar ↔ terminator E58). The gateway forwards the radar's frames onto the
 car-side half of Chassis CAN 2, where the comma reads them on bus 1, and a
@@ -117,7 +121,8 @@ also let the comma read the gateway's state directly. Costs:
    puts a USB stack into firmware kept headless on purpose.
 3. **A free USB port on the comma:** there is one. Per Sathans (Discord,
    2026-12-03), the comma 3X and comma four both have an extra USB port, used
-   for "chestnut", and it should take an Ocelot or second panda too.
+   for "chestnut", and it should take an Ocelot or second panda too; so does
+   the comma 3 (Cmarte17, 2026-12-04: "jetlink/chestnut support", same SD845).
    "Chestnut" appears to be the USB GPU accessory: tinygrad's
    [asm2464pd-firmware](https://github.com/tinygrad/asm2464pd-firmware)
    (read at aa25d20) drives a GPU over USB through an ASM2464PD
