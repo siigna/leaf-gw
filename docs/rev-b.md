@@ -39,8 +39,12 @@ writes or resets to any ECU behind the 6CH gateway.
    same bus.
 2. **Radar.** Listens on ITS CAN 1 and keeps the radar's target frames. The
    CAN controller runs in silent mode, and the transceiver is listen-only in
-   hardware too: the TJA1042's S pin tied high puts it in its receive-only
-   mode *(check the datasheet)*, whatever the firmware does. The bus is
+   hardware too: its **TXD is not connected to the MCU** but tied to VIO, so
+   the transmitter stays recessive and can't send a frame or an ACK, whatever
+   the firmware does. (The TJA1042 has no silent mode to use instead: per its
+   datasheet, Rev. 12, §7.1 it has only Normal and Standby, and in Standby it
+   "is not able to transmit or correctly receive data"; pin 8 is STB. TXD has
+   an internal pull-up to VIO, §7.2.3; tie it firmly anyway.) The bus is
    already terminated at both ends, so the tap adds no terminator. This
    replaces "transceiver 3 on ITS" in `docs/idea-usb-radar.md`; the gateway
    needs no ITS transceiver or radar code.
@@ -96,7 +100,6 @@ features MCU. Nothing on the features side is in the brake path.
   Spy session or another source before trusting any number.
 - The radar's target messages: still no DBC; the capture spike in
   `docs/idea-usb-radar.md` comes first.
-- The TJA1042 S-pin listen-only behaviour, from its datasheet.
 - Sleep current on constant 12 V while parked, measured.
 - The comma side: an openpilot fork that parses the private IDs and logs them
   (a `custom.capnp` message, logged fully into qlogs).
