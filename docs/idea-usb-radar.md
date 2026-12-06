@@ -63,9 +63,9 @@ anyway, with transceiver 3 listening to V-CAN or idle.
 
 ## Rev B: the radar back to the comma over Chassis CAN 2
 
-`docs/rev-b.md` now puts the ITS listener on a separate features MCU (an
-ESP32-C6 with two CAN controllers) that hands the radar data to the gateway,
-which sends it to the comma as below; the F413 then needs no ITS transceiver.
+`docs/rev-b.md` now puts the ITS listener on a separate features MCU (a
+second STM32F413) that hands the radar data to the gateway, which sends it to
+the comma as below; the gateway then needs no ITS transceiver.
 
 Transceiver 3 moves from V-CAN to ITS CAN 1 (M2 6 / 7, ADAS unit ↔ front
 radar ↔ terminator E58). The gateway forwards the radar's frames onto the
