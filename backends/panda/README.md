@@ -234,6 +234,33 @@ A breakpoint while the relay is engaged stops the kicks, so the TPS3828 resets
 the MCU after 0.9–2.5 s (and the IWDG after 50 ms unless frozen; see
 `BRINGUP.md`). In `WAIT` WDI floats and breakpoints are safe.
 
+## Stock RetroPilot firmware on the Ocelot (bench / CAN capture)
+
+For using the Ocelot as a panda-API device (Cabana, `panda` Python) rather than
+as the gateway, `nix build .#ocelot-chimera` builds RetroPilot's stock `chimera`
+app and bootstub from the pinned ocelot tree. Flash it over ROM DFU like our
+images: `chimera.bin.signed` at `0x08004000`, then `bootstub.bin` at
+`0x08000000:leave`. It enumerates as `bbaa:ddcc` "RetroPilot Chimera".
+
+**It needs `-fcommon`.** Every stock RetroPilot app defines
+`uint32_t enter_bootloader_mode;` in its `main.c`, and the linker script places the
+same name at `0x2001FFFC`, where the bootstub writes `BOOT_NORMAL`. GCC 10 and later
+default to `-fno-common`, so the app gets its own `.bss` copy instead and reaches
+it through a section anchor (the symbol table still says `0x2001FFFC`, the code
+reads elsewhere). The app's `early()` sees 0, calls `NVIC_SystemReset()`, and the
+board loops bootstub → app → reset about once a second, silent on USB. Found on our
+Ocelot on 2026-12-06 with markers written to flash and read back over DFU. RetroPilot's
+own builds use an older GCC, which defaults to `-fcommon`. Our `leaf_gw` and
+`leaf_gw_board` images don't define the variable and aren't affected.
+
+`check_boot_flag.py` guards this in both firmware derivations: it disassembles
+each app's `early()` and fails the build unless the code loads `0x2001fffc`
+(it fails on a stock build without `-fcommon`).
+
+On our Ocelot Pro the USB-C plug works one way up only, and only some ports of
+our dock connect it; if nothing shows on USB at all (not even an error), flip the
+plug or change port before suspecting the firmware.
+
 ## Headless vs USB
 
 `gw_panda.c` builds **headless** by default: it stubs the serial `puts`/`puth`

@@ -96,6 +96,9 @@
             if arm-none-eabi-nm octree/obj/leaf_gw/leaf_gw.elf | grep ' board_leaf_gw$' > /dev/null; then
               echo "Ocelot image carries board_leaf_gw"; exit 1
             fi
+            # both apps read the boot flag where the bootstub writes it (see check_boot_flag.py)
+            python3 backends/panda/check_boot_flag.py arm-none-eabi-objdump \
+              octree/obj/leaf_gw/leaf_gw.elf octree/obj/leaf_gw_board/leaf_gw_board.elf
             runHook postBuild
           '';
           installPhase = ''
@@ -104,6 +107,38 @@
             for p in leaf_gw leaf_gw_board; do
               cp octree/obj/$p.bin.signed octree/obj/$p/$p.elf octree/obj/$p/$p.bin $out/
             done
+          '';
+        };
+
+        # Stock RetroPilot chimera (USB, panda API) for the Ocelot as a bench / CAN
+        # capture device, plus its bootstub. Built with -fcommon: with GCC >= 10 the
+        # stock apps otherwise read a private copy of the boot flag and reset forever
+        # before USB starts (our Ocelot, 2026-12-06; backends/panda/check_boot_flag.py).
+        # Flash over ROM DFU: chimera.bin.signed at 0x08004000, bootstub.bin at 0x08000000.
+        ocelot-chimera = pkgs.stdenv.mkDerivation {
+          pname = "ocelot-chimera";
+          version = "0.1.0";
+          src = ./.;
+          nativeBuildInputs = [
+            pkgs.gcc-arm-embedded
+            pkgs.scons
+            pkgs.git
+            (pkgs.python3.withPackages (ps: [ ps.pycryptodome ]))
+          ];
+          dontConfigure = true;
+          buildPhase = ''
+            runHook preBuild
+            cp -r ${ocelot}/firmware octree
+            chmod -R u+w octree
+            substituteInPlace octree/SConscript --replace-fail '"-DGATEWAY",' '"-DGATEWAY", "-fcommon",'
+            patchShebangs octree/crypto
+            ( cd octree && PROJECT=chimera scons -u -j"$NIX_BUILD_CORES" )
+            python3 backends/panda/check_boot_flag.py arm-none-eabi-objdump octree/obj/chimera/chimera.elf
+            runHook postBuild
+          '';
+          installPhase = ''
+            mkdir -p $out
+            cp octree/obj/bootstub.bin octree/obj/chimera.bin.signed octree/obj/chimera/chimera.elf $out/
           '';
         };
       });
@@ -176,6 +211,7 @@
       // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
         # CI coverage that both firmware images (Ocelot, leaf-gw board) compile, link and sign.
         ocelot-firmware = self.packages.${pkgs.system}.ocelot-firmware;
+        ocelot-chimera = self.packages.${pkgs.system}.ocelot-chimera;
       });
 
       devShells = forAll (pkgs: {
