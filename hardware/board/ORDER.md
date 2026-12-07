@@ -106,10 +106,14 @@ the pin 1 mark, on the footprint's mark. If something is off, fix it in
 `layout/fab.py`, not in JLC's editor. Otherwise the next order has the same
 error.
 
-## The board-to-box cable (make it yourself)
+## The board-to-box cable (make it yourself, or have it made)
 
 The board reaches the stock harness box through J2 and a short cable. This
-cable is not sold.
+cable is not sold off the shelf. To have a cable shop make it, send them
+[`cable/drawing.png`](cable/drawing.png): the cavity map, positions 9 and 11
+empty, the twisted pairs and the 100 % test, one image (regenerate with
+`python3 cable/drawing.py`, then `rsvg-convert -w 1600 cable/drawing.svg -o
+cable/drawing.png`). To make it yourself:
 
 - 2 × Molex **501646-1800** receptacle housing (iGrid, 18 circuits).
 - 32 × Molex **501647-1000** crimp terminals (AWG 22–26): 16 per housing, plus spares.
