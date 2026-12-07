@@ -117,7 +117,8 @@ cable/drawing.png`). To make it yourself:
 
 - 2 × Molex **501646-1800** receptacle housing (iGrid, 18 circuits).
 - 32 × Molex **501647-1000** crimp terminals (AWG 22–26): 16 per housing, plus spares.
-- AWG 24–26 stranded wire. Twist the CAN pairs: 4/6, 16/18 and 8/7.
+- AWG 24–26 stranded wire with insulation OD 0.95–1.50 mm (the 501647 limit;
+  UL1007 24 AWG is about 1.4 mm). Twist the CAN pairs: 4/6, 16/18 and 8/7.
 - Crimp tool: Molex's hand tool for 501647 is 578021-5300. A generic
   open-barrel crimper for 2.0 mm terminals (Engineer PA-09 class) also
   works, with care.

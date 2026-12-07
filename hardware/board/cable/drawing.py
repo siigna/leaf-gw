@@ -50,13 +50,15 @@ o.insert(0, '<defs><marker id="a" markerWidth="12" markerHeight="12" refX="10" r
 t(800, 245, f"{LENGTH_CM} cm", 26, "middle", "bold")
 
 y = 470
-t(80, y, f"Wire: {AWG} AWG stranded (crimp accepts 22-26 AWG), UL1007, {LENGTH_CM} cm housing to housing.", 28)
+t(80, y, f"Wire: UL1007 stranded, {AWG} or 26 AWG, insulation OD 0.95-1.50 mm (Molex limit), {LENGTH_CM} cm housing to housing.", 26)
 y += 50
 t(80, y, "Pin n to pin n: 1-1, 2-2, 3-3 ... 18-18 (straight through, same view at both ends).", 28, weight="bold")
 y += 60
 t(80, y, "POSITIONS 9 AND 11: EMPTY AT BOTH ENDS. NO TERMINAL, NO WIRE.", 34, weight="bold", fill="#c00")
 y += 40
 t(80, y, "16 wires per cable. Do not fill 9 or 11 even with an unconnected terminal.", 26, fill="#c00")
+y += 40
+t(80, y, "Both ends are the same, so the finished cable can be used either way round.", 26)
 y += 70
 t(80, y, "Twisted pairs (about 1 twist per 2 cm):  " + "  |  ".join(f"pin {a} with pin {b}" for a, b in PAIRS), 28, weight="bold")
 y += 45
@@ -66,7 +68,7 @@ t(80, y, "100% test, every cable:", 30, weight="bold")
 for line in ["1. every pin n at end A has continuity to pin n at end B, for all 16 wired pins;",
              "2. no continuity between any two different pins;",
              "3. positions 9 and 11 are empty and open at both ends.",
-             "Pin numbers are molded on the housing: odd row 1 3 5 ... 17, even row 2 4 6 ... 18."]:
+             "Use the map above: odd row 1 3 5 ... 17, even row 2 4 6 ... 18. Any numbers on the housing must agree."]:
     y += 44
     t(110, y, line, 26)
 y += 80
