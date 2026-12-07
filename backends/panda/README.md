@@ -234,6 +234,33 @@ A breakpoint while the relay is engaged stops the kicks, so the TPS3828 resets
 the MCU after 0.9–2.5 s (and the IWDG after 50 ms unless frozen; see
 `BRINGUP.md`). In `WAIT` WDI floats and breakpoints are safe.
 
+## Dev image: `leaf_gw_dev` (Ocelot, USB)
+
+`nix build .#ocelot-firmware` also builds `leaf_gw_dev.bin.signed`: the Ocelot
+gateway with a USB panda interface (`-DTGW_USB`) for bench work. **Never for a
+car**: it puts a USB stack beside the brake path, and there's no board variant.
+The `leaf_gw` and `leaf_gw_board` images are byte-identical with or without it.
+
+What it adds, all through `tools/leaf_gw_dev.py`:
+
+- `status` / `watch N`: version (`leaf-gw-dev`) and a decoded status (request
+  `0xe5`, 40 bytes, v1): supervisor state and time in it, forwarding /
+  substituting, RX counts per Chassis CAN side, TX-queue overflows
+  (`fwd_errs`), USB stream drops, fault code, and openpilot's last request.
+- `candump N`: every frame received on all three buses, candump format
+  (`can0` ADAS side, `can1` car side, `can2` V-CAN tap); pipe it into
+  `tools/leaf_iccan_check.py`.
+- `bootloader`: reboot into the ROM bootloader (request `0xd1`), so reflashing
+  needs no SW1. Also works on stock chimera.
+
+Receive-only: anything the host sends on the CAN endpoint is ignored, so a USB
+bug can't put a frame on a bus.
+
+Flash it like the other images (`leaf_gw_dev.bin.signed` at `0x08004000`,
+`bootstub.bin` at `0x08000000:leave`). With nothing on H1 it sits in `WAIT` and
+`fwd_errs` climbs about 50 a second: the heartbeat goes out on V-CAN with no node
+there to ACK it (see `BRINGUP.md`, adapter C).
+
 ## Stock RetroPilot firmware on the Ocelot (bench / CAN capture)
 
 For using the Ocelot as a panda-API device (Cabana, `panda` Python) rather than

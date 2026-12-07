@@ -61,6 +61,11 @@
 #ifndef TGW_USB
 #define MAX_CAN_MSGS_PER_BULK_TRANSFER 0x100U
 static void usb_outep3_resume_if_paused(void) { }
+#else
+/* DEV BUILD (scons project leaf_gw_dev, Ocelot only): a USB panda interface for
+ * bench work. Never for a car: it puts a USB stack beside the brake path. */
+  #include "drivers/uart.h"
+  #include "drivers/usb.h"
 #endif
 #include "can.h"
 
@@ -162,6 +167,23 @@ static uint32_t coil_raw(void) { return 0U; }
 #define COIL_SENSE false
 #endif
 
+#ifdef TGW_USB
+/* Copy every received frame to the USB stream (panda bulk EP1 format: the bus
+ * number in RDTR bits 4..7). Receive-only: the host can't send on any bus. */
+static volatile uint32_t usb_rx_drops = 0U;
+static void usb_tap(const CAN_FIFOMailBox_TypeDef *mb, uint8_t bus) {
+  CAN_FIFOMailBox_TypeDef c;
+  c.RIR = mb->RIR;
+  c.RDTR = (mb->RDTR & 0xFFFF000FU) | ((uint32_t)bus << 4);
+  c.RDLR = mb->RDLR;
+  c.RDHR = mb->RDHR;
+  if (!can_push(&can_rx_q, &c)) { usb_rx_drops++; }
+}
+#define USB_TAP(mb, bus) usb_tap((mb), (bus))
+#else
+#define USB_TAP(mb, bus) ((void)0)
+#endif
+
 /* Copy a received frame (id, IDE/RTR, DLC, data) into a TX mailbox. */
 static void rx_to_tx(const CAN_FIFOMailBox_TypeDef *mb, CAN_FIFOMailBox_TypeDef *m) {
   m->RIR = (mb->RIR & 0xFFFFFFFEU) | 1U;   /* same id/IDE/RTR, TXRQ */
@@ -191,6 +213,7 @@ void CAN1_RX0_IRQ_Handler(void) {
   while ((CAN1->RF0R & CAN_RF0R_FMP0) != 0) {
     CAN_FIFOMailBox_TypeDef *mb = &CAN1->sFIFOMailBox[0];
     adas_rx_cnt++;
+    USB_TAP(mb, 0U);
     if (probe_on) { sup_probe_rx(&PROBE, 0U, GET_ADDR(mb)); }
     if (fwd_on) {
       CAN_FIFOMailBox_TypeDef m;
@@ -213,6 +236,7 @@ void CAN1_RX0_IRQ_Handler(void) {
 void CAN2_RX0_IRQ_Handler(void) {
   while ((CAN2->RF0R & CAN_RF0R_FMP0) != 0) {
     car_rx_cnt++;
+    USB_TAP(&CAN2->sFIFOMailBox[0], 1U);
     if (probe_on) { sup_probe_rx(&PROBE, 1U, GET_ADDR(&CAN2->sFIFOMailBox[0])); }
     if (fwd_on) {
       CAN_FIFOMailBox_TypeDef m;
@@ -228,6 +252,7 @@ void CAN2_RX0_IRQ_Handler(void) {
 void CAN3_RX0_IRQ_Handler(void) {
   while ((CAN3->RF0R & CAN_RF0R_FMP0) != 0) {
     CAN_FIFOMailBox_TypeDef *mb = &CAN3->sFIFOMailBox[0];
+    USB_TAP(mb, 2U);
     uint32_t addr = GET_ADDR(mb);
     uint8_t d[8]; copy_bytes(mb, d);
     bool upd = false;
@@ -263,6 +288,75 @@ void CAN3_SCE_IRQ_Handler(void) { sce(CAN3); }
 
 void __initialize_hardware_early(void) { early(); }
 
+#ifdef TGW_USB
+/* ---- USB callbacks (dev build), after smart_dsu/main.c ---- */
+void debug_ring_callback(uart_ring *ring) { (void)ring; }
+
+/* EP1 IN: received CAN frames, up to 4 per transfer */
+int usb_cb_ep1_in(void *usbdata, int len, bool hardwired) {
+  UNUSED(hardwired);
+  CAN_FIFOMailBox_TypeDef *reply = (CAN_FIFOMailBox_TypeDef *)usbdata;
+  int ilen = 0;
+  while ((ilen < MIN(len / 0x10, 4)) && can_pop(&can_rx_q, &reply[ilen])) { ilen++; }
+  return ilen * 0x10;
+}
+/* EP2 OUT (serial) and EP3 OUT (send CAN) are ignored: receive-only. */
+void usb_cb_ep2_out(void *usbdata, int len, bool hardwired) { UNUSED(usbdata); UNUSED(len); UNUSED(hardwired); }
+void usb_cb_ep3_out(void *usbdata, int len, bool hardwired) { UNUSED(usbdata); UNUSED(len); UNUSED(hardwired); }
+void usb_cb_ep3_out_complete(void) {
+  if (can_tx_check_min_slots_free(MAX_CAN_MSGS_PER_BULK_TRANSFER)) { usb_outep3_resume_if_paused(); }
+}
+void usb_cb_enumeration_complete(void) { is_enumerated = 1; }
+
+static void put_u32(uint8_t *b, uint32_t v) { b[0] = v; b[1] = v >> 8; b[2] = v >> 16; b[3] = v >> 24; }
+
+int usb_cb_control_msg(USB_Setup_TypeDef *setup, uint8_t *resp, bool hardwired) {
+  unsigned int resp_len = 0U;
+  switch (setup->b.bRequest) {
+    case 0xd1:   /* enter ROM bootloader (wValue 0), hardwired only: reflash without SW1 */
+      if (hardwired && (setup->b.wValue.w == 0U)) {
+        enter_bootloader_mode = ENTER_BOOTLOADER_MAGIC;
+        NVIC_SystemReset();
+      }
+      break;
+    case 0xd6: {  /* version string */
+      static const char v[] = "leaf-gw-dev";
+      for (resp_len = 0U; resp_len < (sizeof(v) - 1U); resp_len++) { resp[resp_len] = (uint8_t)v[resp_len]; }
+      break;
+    }
+    case 0xd8:   /* reset */
+      NVIC_SystemReset();
+      break;
+    case 0xe5:   /* leaf-gw status, v1, little-endian (tools/leaf_gw_dev.py decodes it) */
+      ENTER_CRITICAL();
+      resp[0] = 1U;                          /* layout version */
+      resp[1] = (uint8_t)SUP.st;
+      resp[2] = fwd_on ? 1U : 0U;
+      resp[3] = sub_on ? 1U : 0U;
+      put_u32(&resp[4], now_ms());
+      put_u32(&resp[8], SUP.t_state);
+      put_u32(&resp[12], adas_rx_cnt);
+      put_u32(&resp[16], car_rx_cnt);
+      put_u32(&resp[20], can_fwd_errs);
+      put_u32(&resp[24], usb_rx_drops);
+      resp[28] = (uint8_t)SUP.fault; resp[29] = (uint8_t)(SUP.fault >> 8);
+      resp[30] = op_engaged ? 1U : 0U;
+      resp[31] = op_brake ? 1U : 0U;
+      put_u32(&resp[32], (uint32_t)op_command);
+      put_u32(&resp[36], (uint32_t)op_pressure);
+      EXIT_CRITICAL();
+      resp_len = 40U;
+      break;
+    case 0xf1:   /* clear the CAN RX stream */
+      can_clear(&can_rx_q);
+      break;
+    default:
+      break;
+  }
+  return (int)resp_len;
+}
+#endif
+
 int main(void) {
   disable_interrupts();
 
@@ -296,6 +390,9 @@ int main(void) {
   TIM2->EGR = TIM_EGR_UG;
 
   current_board->init();
+#ifdef TGW_USB
+  usb_init();
+#endif
 
   /* Chassis CAN is 500 kbit. llcan speed is in 0.1 kbit units (5000 = 500k). */
   llcan_set_speed(CAN1, 5000, false, false);

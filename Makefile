@@ -6,6 +6,7 @@ test: test_leaf_gw test_gw_supervisor
 	./test_gw_supervisor
 	python3 tools/mutate_supervisor.py
 	python3 tools/leaf_iccan_check.py --self-test
+	python3 tools/leaf_gw_dev.py --self-test
 	python3 openpilot/test_leaf_gw_long.py
 
 test_leaf_gw: leaf_gw.c gw_engine.c test_leaf_gw.c leaf_gw.h gw_engine.h

@@ -87,7 +87,7 @@
             cp octree/smart_dsu/can.h octree/leaf_gw/can.h
             patchShebangs octree/crypto
             python3 backends/panda/ocelot_register.py octree/SConscript
-            for p in leaf_gw leaf_gw_board; do
+            for p in leaf_gw leaf_gw_board leaf_gw_dev; do
               ( cd octree && PROJECT=$p scons -u -j"$NIX_BUILD_CORES" )
             done
             # build-time board selection took: only our image carries board_leaf_gw
@@ -96,15 +96,20 @@
             if arm-none-eabi-nm octree/obj/leaf_gw/leaf_gw.elf | grep ' board_leaf_gw$' > /dev/null; then
               echo "Ocelot image carries board_leaf_gw"; exit 1
             fi
-            # both apps read the boot flag where the bootstub writes it (see check_boot_flag.py)
+            # the dev image is the Ocelot one plus USB: no board_leaf_gw either
+            if arm-none-eabi-nm octree/obj/leaf_gw_dev/leaf_gw_dev.elf | grep ' board_leaf_gw$' > /dev/null; then
+              echo "dev image carries board_leaf_gw"; exit 1
+            fi
+            # all apps read the boot flag where the bootstub writes it (see check_boot_flag.py)
             python3 backends/panda/check_boot_flag.py arm-none-eabi-objdump \
-              octree/obj/leaf_gw/leaf_gw.elf octree/obj/leaf_gw_board/leaf_gw_board.elf
+              octree/obj/leaf_gw/leaf_gw.elf octree/obj/leaf_gw_board/leaf_gw_board.elf \
+              octree/obj/leaf_gw_dev/leaf_gw_dev.elf
             runHook postBuild
           '';
           installPhase = ''
             mkdir -p $out
             cp octree/obj/bootstub.bin $out/bootstub.bin
-            for p in leaf_gw leaf_gw_board; do
+            for p in leaf_gw leaf_gw_board leaf_gw_dev; do
               cp octree/obj/$p.bin.signed octree/obj/$p/$p.elf octree/obj/$p/$p.bin $out/
             done
           '';
@@ -167,6 +172,12 @@
 
         iccan-validator = pkgs.runCommand "leaf-gw-iccan-validator-test" { } ''
           ${pkgs.python3}/bin/python3 ${./tools/leaf_iccan_check.py} --self-test
+          touch $out
+        '';
+
+        # the dev image's host tool: status layout and CAN record decoding
+        dev-tool = pkgs.runCommand "leaf-gw-dev-tool-test" { } ''
+          ${pkgs.python3}/bin/python3 ${./tools/leaf_gw_dev.py} --self-test
           touch $out
         '';
 
