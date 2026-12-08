@@ -68,7 +68,8 @@ t(80, y, "100% test, every cable:", 30, weight="bold")
 for line in ["1. every pin n at end A has continuity to pin n at end B, for all 16 wired pins;",
              "2. no continuity between any two different pins;",
              "3. positions 9 and 11 are empty and open at both ends.",
-             "Use the map above: odd row 1 3 5 ... 17, even row 2 4 6 ... 18. Any numbers on the housing must agree."]:
+             "Count by the circuit numbers molded on the housing (1, 2, 17, 18 and the circuit-1 mark).",
+             "The map above shows the layout: odd row 1 3 5 ... 17, even row 2 4 6 ... 18."]:
     y += 44
     t(110, y, line, 26)
 y += 80
