@@ -29,8 +29,11 @@ gates use it:
 
 ## Follow check (0x180)
 
-The heartbeat proves a gateway is installed. The follow check proves the car is
-doing what openpilot sent. `0x180` follows the `0x2B0` T about 160 ms later
+The heartbeat proves a gateway is installed. The follow check shows the car's
+`0x180` tracking the T openpilot sent. Whether `0x180` is the car's response or
+only a reflection of the request is unknown, and the check doesn't see friction
+pressure (`0x1C3`), so it is evidence, not proof, that the car is doing what
+was sent. `0x180` follows the `0x2B0` T about 160 ms later
 (D ≈ −0.796·T + 2067, SHIOKAZE; corr −0.999 on the 37-car fleet), and the comma
 reads it directly (bus 0 on the Nissan A harness, bus 1 on IC).
 

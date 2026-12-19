@@ -16,7 +16,8 @@
 #include "leaf_gw.h"
 
 typedef struct {
-    /* latest openpilot request (set by the backend when a command arrives) */
+    /* latest openpilot request. last_op_ms is the arrival time of its OLDER
+     * half: the request is only as fresh as the staler of 0x2B0 and 0x1C3. */
     uint32_t last_op_ms;
     bool     engaged;
     bool     op_brake_active;   /* openpilot wants friction braking      */
@@ -24,13 +25,22 @@ typedef struct {
     bool     op_accel_active;   /* openpilot is commanding propulsion     */
     int      op_command;        /* 0x2B0 raw_command                      */
     uint32_t timeout_ms;        /* stale-command fail-open threshold      */
+    uint32_t accel_ms, brake_ms;      /* arrival of the last valid 0x2B0 / 0x1C3 */
+    bool     accel_seen, brake_seen;
 } gw_state;
 
 void gw_init(gw_state *s, uint32_t timeout_ms);
 
-/* Called by the backend when openpilot sends a desired command. */
+/* A complete request, both halves arriving at now_ms (tests, simple backends). */
 void gw_set_op(gw_state *s, uint32_t now_ms, bool engaged,
                bool brake_active, int pressure, bool accel_active, int command);
+
+/* Called by the backend for every frame from openpilot's bus: its real 0x2B0
+ * and 0x1C3. Other ids and invalid frames are ignored. Each id keeps its own
+ * arrival time, and nothing is substituted unless BOTH arrived within
+ * timeout_ms: openpilot sends the pair every cycle, so one half going quiet
+ * (or invalid) must not be kept alive by the other. */
+void gw_on_op_frame(gw_state *s, uint32_t now_ms, uint32_t id, const uint8_t d[8]);
 
 typedef enum { GW_FORWARD = 0, GW_SUBSTITUTE = 1 } gw_action;
 

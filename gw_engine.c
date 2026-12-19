@@ -7,6 +7,7 @@
 void gw_init(gw_state *s, uint32_t timeout_ms) {
     memset(s, 0, sizeof(*s));
     s->timeout_ms = timeout_ms;
+    s->op_command = LEAF_2B0_IDLE;
 }
 
 void gw_set_op(gw_state *s, uint32_t now_ms, bool engaged,
@@ -17,6 +18,29 @@ void gw_set_op(gw_state *s, uint32_t now_ms, bool engaged,
     s->op_pressure     = pressure;
     s->op_accel_active = accel_active;
     s->op_command      = command;
+    s->accel_ms = s->brake_ms = now_ms;
+    s->accel_seen = s->brake_seen = true;
+}
+
+void gw_on_op_frame(gw_state *s, uint32_t now_ms, uint32_t id, const uint8_t d[8]) {
+    if (id == LEAF_ID_ACCEL && leaf_2b0_valid(d)) {
+        s->op_command      = leaf_2b0_command(d);
+        s->op_accel_active = leaf_2b0_active(d);
+        s->accel_ms = now_ms;
+        s->accel_seen = true;
+    } else if (id == LEAF_ID_BRAKE && leaf_1c3_valid(d)) {
+        s->op_pressure     = leaf_1c3_pressure(d);
+        s->op_brake_active = leaf_1c3_active(d);
+        s->brake_ms = now_ms;
+        s->brake_seen = true;
+    } else {
+        return;
+    }
+    /* shortcut: a half silent for exactly 2^32 ms (49.7 days) reads as fresh for
+     * one timeout; the board loses power with the ignition long before that. */
+    uint32_t accel_age = now_ms - s->accel_ms, brake_age = now_ms - s->brake_ms;
+    s->last_op_ms = now_ms - (accel_age > brake_age ? accel_age : brake_age);
+    s->engaged = s->accel_seen && s->brake_seen && s->op_accel_active;
 }
 
 gw_action gw_on_adas_frame(const gw_state *s, uint32_t now_ms,

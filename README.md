@@ -245,7 +245,9 @@ bench step as pinning which V-CAN segment is panda bus 2.)
   and `0x1C3` (friction brake → ABS actuator), plus the `0x1C3` checksum and
   `0x2B0` inverse-copy validation;
 - `leaf_mode()` — fail-open state: `ACTIVE` only while engaged and an openpilot
-  command arrived within the timeout; otherwise `PASSTHROUGH` (stock);
+  command arrived within the timeout; otherwise `PASSTHROUGH` (stock). A command
+  is both frames: `gw_on_op_frame()` ages `0x2B0` and `0x1C3` separately, and
+  the older one sets the age, so neither half can keep the other alive;
 - magnitude arbitration — the gateway never silences the ADAS unit, so the stock
   request stays live; `leaf_arb_*` forward whichever side commands more braking
   and always yield to a stronger stock request. That is how stock AEB survives.

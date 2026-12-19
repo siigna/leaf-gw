@@ -89,14 +89,10 @@ void puth2(unsigned int i) { (void)i; }
 
 /* openpilot's desired request. It arrives on CAN3 (the V-CAN tap) as the REAL
  * Leaf ADAS frames 0x2B0 (propulsion/regen) and 0x1C3 (friction brake) -- the
- * same formats the stock ADAS unit uses -- so the gateway just decodes them and
- * feeds gw_set_op. The engine re-stamps the stock rolling counter + checksum
- * when it substitutes onto Chassis CAN, so openpilot's own counter here is ignored. */
-static int  op_command = LEAF_2B0_IDLE;
-static int  op_pressure = 0;
-static bool op_engaged = false;
-static bool op_brake = false;
-
+ * same formats the stock ADAS unit uses -- so the gateway hands them to
+ * gw_on_op_frame, which decodes them and ages each id on its own. The engine
+ * re-stamps the stock rolling counter + checksum when it substitutes onto
+ * Chassis CAN, so openpilot's own counter here is ignored. */
 static gw_state S;
 static sup_t SUP;
 
@@ -247,7 +243,7 @@ void CAN2_RX0_IRQ_Handler(void) {
   }
 }
 
-/* V-CAN tap (CAN3): openpilot's real 0x2B0 / 0x1C3. Decode and feed gw_set_op;
+/* V-CAN tap (CAN3): openpilot's real 0x2B0 / 0x1C3, fed to gw_on_op_frame;
  * never forwarded. Invalid frames (bad checksum/inverse-copy) are ignored. */
 void CAN3_RX0_IRQ_Handler(void) {
   while ((CAN3->RF0R & CAN_RF0R_FMP0) != 0) {
@@ -255,19 +251,7 @@ void CAN3_RX0_IRQ_Handler(void) {
     USB_TAP(mb, 2U);
     uint32_t addr = GET_ADDR(mb);
     uint8_t d[8]; copy_bytes(mb, d);
-    bool upd = false;
-    if ((addr == 0x2B0U) && leaf_2b0_valid(d)) {
-      op_command = leaf_2b0_command(d);
-      op_engaged = leaf_2b0_active(d);
-      upd = true;
-    } else if ((addr == 0x1C3U) && leaf_1c3_valid(d)) {
-      op_pressure = leaf_1c3_pressure(d);
-      op_brake = leaf_1c3_active(d);
-      upd = true;
-    }
-    if (upd) {
-      gw_set_op(&S, now_ms(), op_engaged, op_brake, op_pressure, op_engaged, op_command);
-    }
+    gw_on_op_frame(&S, now_ms(), addr, d);
     CAN3->RF0R |= CAN_RF0R_RFOM0;
   }
 }
@@ -340,10 +324,10 @@ int usb_cb_control_msg(USB_Setup_TypeDef *setup, uint8_t *resp, bool hardwired) 
       put_u32(&resp[20], can_fwd_errs);
       put_u32(&resp[24], usb_rx_drops);
       resp[28] = (uint8_t)SUP.fault; resp[29] = (uint8_t)(SUP.fault >> 8);
-      resp[30] = op_engaged ? 1U : 0U;
-      resp[31] = op_brake ? 1U : 0U;
-      put_u32(&resp[32], (uint32_t)op_command);
-      put_u32(&resp[36], (uint32_t)op_pressure);
+      resp[30] = S.op_accel_active ? 1U : 0U;
+      resp[31] = S.op_brake_active ? 1U : 0U;
+      put_u32(&resp[32], (uint32_t)S.op_command);
+      put_u32(&resp[36], (uint32_t)S.op_pressure);
       EXIT_CRITICAL();
       resp_len = 40U;
       break;

@@ -176,6 +176,126 @@ static void test_engine(void) {
     CHECK(memcmp(out, other, 8) == 0);
 }
 
+/* --- openpilot's two command frames age separately (gw_on_op_frame) --------- */
+
+static void op_accel(gw_state *s, uint32_t t, int cmd, bool active, unsigned n) {
+    uint8_t d[8];
+    leaf_2b0_encode(d, cmd, active, (uint8_t)(n & 0x0F));
+    gw_on_op_frame(s, t, LEAF_ID_ACCEL, d);
+}
+
+static void op_brake(gw_state *s, uint32_t t, int pressure, bool active, unsigned n) {
+    uint8_t d[8];
+    leaf_1c3_encode(d, pressure, active, active, (uint8_t)(n & 0x03));
+    gw_on_op_frame(s, t, LEAF_ID_BRAKE, d);
+}
+
+/* Present both stock idle frames at `now` and check what goes out for each.
+ * want_cmd / want_p < 0: that frame must leave untouched, byte for byte. */
+static void stock_out(const gw_state *s, uint32_t now, int want_cmd, int want_p) {
+    uint8_t out[8];
+    gw_action a = gw_on_adas_frame(s, now, LEAF_ID_ACCEL, IDLE_2B0, out);
+    if (want_cmd < 0) {
+        EQ(a, GW_FORWARD); CHECK(memcmp(out, IDLE_2B0, 8) == 0);
+    } else {
+        EQ(a, GW_SUBSTITUTE); CHECK(leaf_2b0_valid(out));
+        EQ(leaf_2b0_command(out), want_cmd); CHECK(leaf_2b0_active(out));
+    }
+    a = gw_on_adas_frame(s, now, LEAF_ID_BRAKE, IDLE_1C3, out);
+    if (want_p < 0) {
+        EQ(a, GW_FORWARD); CHECK(memcmp(out, IDLE_1C3, 8) == 0);
+    } else {
+        EQ(a, GW_SUBSTITUTE); CHECK(leaf_1c3_valid(out));
+        EQ(leaf_1c3_pressure(out), want_p); CHECK(leaf_1c3_active(out));
+    }
+}
+
+/* b: the time base, so the same scenarios also run across the uint32 wrap */
+static void op_frame_scenarios(uint32_t b) {
+    gw_state s;
+    uint8_t out[8];
+
+    /* the 0x2B0 stream stops; valid INACTIVE 0x1C3 frames keep coming (ordinary
+     * traffic while accelerating, and the brake half of a disengage whose 0x2B0
+     * half was lost). The old accel request must expire with its own age. */
+    gw_init(&s, 50);
+    op_accel(&s, b, 2272, true, 0); op_brake(&s, b, 0, false, 0);
+    stock_out(&s, b, 2272, -1);
+    for (uint32_t t = 10; t <= 1000; t += 10) {
+        op_brake(&s, b + t, 0, false, t / 10);
+        stock_out(&s, b + t, t <= 50 ? 2272 : -1, -1);
+    }
+
+    /* the 0x1C3 stream stops; active 0x2B0 frames keep coming. Neither the old
+     * friction-brake request nor the fresh accel request may go out. */
+    gw_init(&s, 50);
+    op_accel(&s, b, 3415, true, 0); op_brake(&s, b, 264, true, 0);
+    stock_out(&s, b, 3415, 264);
+    for (uint32_t t = 10; t <= 1000; t += 10) {
+        op_accel(&s, b + t, 2272, true, t / 10);
+        stock_out(&s, b + t, t <= 50 ? 2272 : -1, t <= 50 ? 264 : -1);
+        if (t == 10) {  /* both fresh: the exact frames of the 2026-12-18 review's replay */
+            static const uint8_t A[8] = {0x1f,0x70,0x8e,0xac,0x5b,0x00,0x0e,0x03};
+            static const uint8_t B[8] = {0x10,0x80,0x00,0x00,0x64,0x84,0xff,0x3b};
+            gw_on_adas_frame(&s, b + t, LEAF_ID_ACCEL, IDLE_2B0, out); CHECK(memcmp(out, A, 8) == 0);
+            gw_on_adas_frame(&s, b + t, LEAF_ID_BRAKE, IDLE_1C3, out); CHECK(memcmp(out, B, 8) == 0);
+        }
+    }
+
+    /* both stop: 50 ms still passes, 51 ms does not */
+    gw_init(&s, 50);
+    op_accel(&s, b, 2272, true, 0); op_brake(&s, b, 0, false, 0);
+    stock_out(&s, b + 50, 2272, -1);
+    stock_out(&s, b + 51, -1, -1);
+    stock_out(&s, b + 1000, -1, -1);
+
+    /* from startup, only one id ever arrives: nothing is substituted */
+    gw_init(&s, 50);
+    for (uint32_t t = 0; t <= 200; t += 10) { op_accel(&s, b + t, 2272, true, t / 10); stock_out(&s, b + t, -1, -1); }
+    gw_init(&s, 50);
+    for (uint32_t t = 0; t <= 200; t += 10) { op_brake(&s, b + t, 264, true, t / 10); stock_out(&s, b + t, -1, -1); }
+
+    /* the partner turns invalid (bad checksum) while the other continues */
+    gw_init(&s, 50);
+    op_accel(&s, b, 2272, true, 0); op_brake(&s, b, 264, true, 0);
+    for (uint32_t t = 10; t <= 200; t += 10) {
+        uint8_t bad[8];
+        leaf_1c3_encode(bad, 264, true, true, (uint8_t)((t / 10) & 3));
+        bad[7] ^= 0xFF;
+        CHECK(!leaf_1c3_valid(bad));
+        gw_on_op_frame(&s, b + t, LEAF_ID_BRAKE, bad);
+        op_accel(&s, b + t, 2272, true, t / 10);
+        stock_out(&s, b + t, t <= 50 ? 2272 : -1, t <= 50 ? 264 : -1);
+    }
+
+    /* the older half sets the age: 0x2B0 at b, 0x1C3 30 ms later */
+    gw_init(&s, 50);
+    op_accel(&s, b, 2272, true, 0); op_brake(&s, b + 30, 264, true, 0);
+    stock_out(&s, b + 50, 2272, 264);
+    stock_out(&s, b + 51, -1, -1);
+
+    /* recovery after a gap needs both halves back */
+    op_accel(&s, b + 2000, 2272, true, 1);
+    stock_out(&s, b + 2000, -1, -1);
+    op_brake(&s, b + 2001, 264, true, 1);
+    stock_out(&s, b + 2001, 2272, 264);
+
+    /* a complete disengage takes effect at once */
+    op_accel(&s, b + 2010, LEAF_2B0_IDLE, false, 2); op_brake(&s, b + 2010, 0, false, 2);
+    stock_out(&s, b + 2010, -1, -1);
+
+    /* other ids on openpilot's bus change nothing */
+    gw_init(&s, 50);
+    op_accel(&s, b, 2272, true, 0); op_brake(&s, b, 0, false, 0);
+    gw_on_op_frame(&s, b + 40, 0x5FFu, IDLE_2B0);
+    stock_out(&s, b + 51, -1, -1);
+}
+
+static void test_op_frames(void) {
+    op_frame_scenarios(1000);
+    op_frame_scenarios(0xFFFFFF00u);   /* the scenarios cross the uint32 wrap */
+}
+
 int main(void) {
     test_1c3();
     test_2b0();
@@ -183,6 +303,7 @@ int main(void) {
     test_mode();
     test_arbitration();
     test_engine();
+    test_op_frames();
     if (fails) { printf("\n%d test(s) FAILED\n", fails); return 1; }
     printf("all tests passed\n");
     return 0;
