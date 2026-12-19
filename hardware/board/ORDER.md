@@ -142,6 +142,32 @@ cable/drawing.png`). To make it yourself:
   this cable into J2 (TO BOX). Swapped, the cable's pins 9/11 land on J2's
   empty pads and the ADAS unit loses Chassis CAN even with the board off.
 
+**A stock straight-through cable (all 18 positions wired) also works in J2.**
+The board itself leaves J2 pins 9 and 11 open, so the cable cannot join the
+two Chassis CAN halves around the gateway:
+
+- the schematic marks both pins no-connect
+  ([`schematic/connectors.py`](schematic/connectors.py), `nc(j2[9])` and
+  `nc(j2[11])`; listed in [`out/no_connects.csv`](out/no_connects.csv));
+- in the netlist ([`out/leaf_gw.net`](out/leaf_gw.net)) `CAN1_ADAS_H` and
+  `CAN1_ADAS_L` reach J1 pins 9 and 11 and no J2 pin;
+- `nix flake check` fails if that changes: `check_box_side` in
+  [`checks/safety.py`](checks/safety.py) (netlist) and `check_copper_safety` in
+  [`checks/layout.py`](checks/layout.py) (no track or zone may touch the J2.9
+  or J2.11 pad).
+
+What the empty positions add is a second layer: with them the box's 9 / 11
+stay open even on a board with a defect at those two pads. With a fully wired
+cable:
+
+- do the check in [`BRINGUP.md`](../../backends/panda/BRINGUP.md) step 1 on
+  every board ("J2-9 and J2-11 connect to nothing"): meter each of the two
+  pads against the other and against its neighbours 7, 8, 10 and 12;
+- wires 9 and 11 hang off the car-side Chassis CAN as open stubs the length of
+  the cable, because the box joins its 9 / 11 to 8 / 7 (`SPEC.md`, "The
+  18-pin connector"). Keep the cable short, as above;
+- to turn it into the cable above, cut wires 9 and 11 flush at both housings.
+
 ## The case
 
 See `../enclosure/README.md`. You need 2 × M2 × 10 pan-head self-tapping

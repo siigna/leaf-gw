@@ -57,6 +57,13 @@ On the box side, pins 9 / 11 are left unconnected: the box would otherwise join
 them to 8 / 7 and short around the gateway. The comma's bus 1 then sees Chassis
 CAN as the car receives it, which is what the openpilot follow check reads.
 
+They are open twice over: J2 pins 9 and 11 are no-connects on the board
+(`schematic/connectors.py`; `out/no_connects.csv`; held by `check_box_side` in
+`checks/safety.py` and `check_copper_safety` in `checks/layout.py`), and the
+box cable leaves positions 9 and 11 empty. A stock cable with all 18 positions
+wired therefore still works; it gives up the second layer and leaves two open
+stubs on the car-side pair (`ORDER.md`, "The board-to-box cable").
+
 ## Blocks
 
 ### MCU

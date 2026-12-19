@@ -596,7 +596,8 @@ hole), 503091 (vertical) and 501876 (right angle; the harness box uses
   service (LCSC Cable, lcsccable.com, takes drawings with no MOQ; Molex's custom
   cable service is the alternative). The user only plugs it in. Leaving 9/11
   empty in the cable keeps the box's CAN1 ADAS pins open even if the board were
-  wrong.
+  wrong. A stock cable with all 18 positions wired also works, without that
+  second layer (`ORDER.md`, "The board-to-box cable").
 
 The header footprint is project-local because KiCad's library has no iGrid
 part. Its geometry is verified against Molex's drawing SD-501645-001: 0.80 mm
