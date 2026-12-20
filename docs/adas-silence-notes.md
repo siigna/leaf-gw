@@ -51,11 +51,57 @@ the lamps:
 | BCM | CAN | stop lamp ON request signal |
 | brake hold relay | a wire (ADAS unit terminal) | brake hold relay drive signal, about 12 V idle, 0 V to operate |
 
-The first travels on the bus the gateway sits on (ADAS unit to CCM, Chassis
-CAN 2), so the gateway could set it in a frame it forwards. The second reaches
-the BCM through the 6CH gateway, on the bus the comma sits on. Neither frame
-nor bit is identified yet. To do: in stock ACC logs, find the bits that follow
-the stop lamp while the driver's foot is off the brake.
+### What the fleet logs show (2026-12-20)
+
+From 107 stock segments of 31 cars in comma's public `commaCarSegments`
+(Nissan A harness), sampling every frame's latest payload at each `0x1C3`:
+
+- **Stop lamp status: `0x35D` byte 4 bit 4** (V-CAN). It is set in 98.8 % of
+  samples with the brake pedal pressed, in 94.5 % of samples where the ADAS
+  unit asks for friction braking with no pedal, and in 0.4 % of ICC cruising
+  without a friction request. (14 % with ICC off and no pedal: lamps lit by
+  something else, such as e-Pedal deceleration.)
+- **The bit the lamp follows: `0x1C3` byte 5 bit 2** (mask `0x04`), on Chassis
+  CAN 2, ADAS unit to CCM. With no pedal, the lamp bit turns on 70 ms after it
+  rises and off 70 ms after it falls (p10 70, p90 80 ms, 21 edges each way).
+  The ADAS unit raises it about 110 ms after the friction request starts and
+  holds it about 0.5 s after the request ends; in those 0.5 s the lamp stays
+  on with the request already gone (5,115 samples), and a request without the
+  bit has the lamp off (137 samples).
+- Three other bits come on with ICC friction braking but the lamp does not
+  follow them: `0x1C3` byte 5 bit 7 (the request's own active flag), `0x28E`
+  byte 2 bit 0 and `0x2AA` byte 2 bit 5. The lamp trails their rise by
+  130–180 ms and their fall by about 0.55 s.
+- Stock ICC does not light the lamps for regen-only slowing: no friction
+  request, no lamp.
+
+`0x1C3` byte 5 bit 2 is what `leaf_1c3_encode()` calls `brake_mode`, and the
+gateway already sets it whenever it substitutes a friction request
+(`gw_engine.c`: `leaf_1c3_encode(out, chosen, chosen > 0, chosen > 0, ...)`).
+So if the CCM lights the lamps from this bit, leaf-gw lights them when
+openpilot brakes with the friction brakes, as stock does.
+
+**That "if" is open.** The logs can't tell the two possibilities apart: the
+CCM lighting the lamps from the bit (the manual's first row), or the ADAS
+unit's own relay output lighting them (the third row) while the bit merely
+goes along. In the second case our lamps stay dark, since the ADAS unit isn't
+the one braking. djh20's dark lamps point that way only if his `0x1C3` had the
+bit set, which we don't know. The test: gateway inline on the bench car,
+substituting a friction request while stock asks for none, and watch the lamps
+(or `0x35D` byte 4 bit 4). If they stay dark, the fix is hardware: a low-side
+output on the board in parallel with the ADAS unit's relay-drive terminal
+(0 V operates it), a rev B candidate.
+
+Two smaller differences from stock either way: we set the bit at the same
+moment as the request and drop it with the request, where stock is 110 ms
+later on and 0.5 s later off; and openpilot's regen-only slowing shows no
+lamps, as in stock ICC.
+
+Method: scratch scripts (not in the repo) that count, per bit of every id, how
+often it is set with the pedal pressed, with an ICC friction request and no
+pedal, in ICC cruise, and with ICC off; then edge timing against the lamp bit
+for the candidates, skipping episodes with the pedal within 0.5 s before or
+1 s after.
 
 He also found that an active test on the ADAS unit can light the lamps, but
 not while it is in the programming session; that route doesn't apply to us.
