@@ -104,7 +104,7 @@ index 20f3dab0..5e1011f3 100644
      self.frame += 1
      return new_actuators, can_sends
 diff --git a/opendbc/car/nissan/carstate.py b/opendbc/car/nissan/carstate.py
-index 33628529..902f66fe 100644
+index 33628529..53a7017f 100644
 --- a/opendbc/car/nissan/carstate.py
 +++ b/opendbc/car/nissan/carstate.py
 @@ -25,6 +25,11 @@ class CarState(CarStateBase, CarStateExt):
@@ -119,7 +119,7 @@ index 33628529..902f66fe 100644
  
    def update(self, can_parsers) -> tuple[structs.CarState, structs.CarStateSP]:
      cp = can_parsers[Bus.pt]
-@@ -132,6 +137,15 @@ class CarState(CarStateBase, CarStateExt):
+@@ -132,6 +137,16 @@ class CarState(CarStateBase, CarStateExt):
        self.lkas_hud_msg = copy.copy(cp_adas.vl["PROPILOT_HUD"])
        self.lkas_hud_info_msg = copy.copy(cp_adas.vl["PROPILOT_HUD_INFO_MSG"])
  
@@ -130,7 +130,8 @@ index 33628529..902f66fe 100644
 +      self._feedback_age = 0 if ts != self._feedback_ts else self._feedback_age + 1
 +      self._feedback_ts = ts
 +      self.leaf_feedback = (2067.1 - d) / 0.796 if (ts and self._feedback_age <= 5) else None
-+      ret.accFaulted = self.gw_follow_fault
++      # the gateway sends its heartbeat from power-on; only INLINE says it is bridging Chassis CAN
++      ret.accFaulted = self.gw_follow_fault or not cp_adas.vl["LEAF_GW_HEARTBEAT"]["INLINE"]
 +
      CarStateExt.update(self, ret, ret_sp, can_parsers)
  
@@ -339,10 +340,10 @@ index d49ad6d5..6250b0ac 100644
              self.last_button_frame = self.frame
 diff --git a/opendbc/sunnypilot/car/nissan/test_nissan.py b/opendbc/sunnypilot/car/nissan/test_nissan.py
 new file mode 100644
-index 00000000..e53209cb
+index 00000000..78f05e9b
 --- /dev/null
 +++ b/opendbc/sunnypilot/car/nissan/test_nissan.py
-@@ -0,0 +1,194 @@
+@@ -0,0 +1,214 @@
 +"""
 +Copyright (c) 2021-, Haibin Wen, sunnypilot, and a number of other contributors.
 +
@@ -355,7 +356,7 @@ index 00000000..e53209cb
 +
 +from opendbc.can import CANPacker, CANParser
 +
-+from opendbc.car import DT_CTRL, gen_empty_fingerprint, structs
++from opendbc.car import CanData, DT_CTRL, gen_empty_fingerprint, structs
 +from opendbc.car.car_helpers import interfaces
 +from opendbc.car.nissan.carcontroller import FollowMonitor
 +from opendbc.car.nissan.nissancan import LEAF_FEEDBACK_ADDR, LEAF_GW_HEARTBEAT, LEAF_LONG_BUS, create_accel_command
@@ -488,9 +489,16 @@ index 00000000..e53209cb
 +    self.assertEqual(res_pressed, not alpha_long)
 +
 +
-+def drive(car_name, car_t, accel, frames=200, dt=DT_CTRL):
++def heartbeat(status, counter):
++  """The gateway's 0x5FF exactly as it sends it: 'LGW' version status counter 0 checksum."""
++  dat = b"LGW\x01" + bytes([status, counter & 0xFF, 0])
++  return CanData(LEAF_GW_HEARTBEAT, dat + bytes([(0xFF + sum(dat)) & 0xFF]), LEAF_LONG_BUS)
++
++
++def drive(car_name, car_t, accel, frames=200, dt=DT_CTRL, gw_status=lambda i: 0x01):
 +  """Run the real interface at 10 m/s: openpilot asks for `accel`, the car reports
-+  (via 0x180) acting on T `car_t`. Returns accFaulted per frame."""
++  (via 0x180) acting on T `car_t`. gw_status(frame) is the gateway's heartbeat
++  status, None for no heartbeat. Returns accFaulted per frame."""
 +  CI = get_interface(car_name, True)
 +  packer = CANPacker("nissan_leaf_2018_generated")
 +  CC = structs.CarControl(enabled=True, latActive=True, longActive=True)
@@ -498,10 +506,13 @@ index 00000000..e53209cb
 +  CC = CC.as_reader()
 +  d = round(-0.796 * car_t + 2067.1)
 +  now, faults = 0, []
-+  for _ in range(frames):
++  CI.update([(now, [])])  # the parsers pick up a message from the second update on (first use subscribes it)
++  for i in range(frames):
 +    msgs = [packer.make_can_msg("WHEEL_SPEEDS_REAR", 0, {"WHEEL_SPEED_RR": 36, "WHEEL_SPEED_RL": 36}),   # 36 km/h
 +            packer.make_can_msg("WHEEL_SPEEDS_FRONT", 0, {"WHEEL_SPEED_FR": 36, "WHEEL_SPEED_FL": 36}),
 +            packer.make_can_msg("PROPULSION_FEEDBACK", feedback_bus(car_name), {"D": d})]
++    if gw_status(i) is not None:
++      msgs.append(heartbeat(gw_status(i), i))
 +    out, _ = CI.update([(now, msgs)])
 +    faults.append(out.accFaulted)
 +    CI.apply(CC, structs.CarControlSP(), now)
@@ -522,6 +533,16 @@ index 00000000..e53209cb
 +  def test_quiet_when_car_follows_or_slows_more(self, car_name):
 +    self.assertFalse(any(drive(car_name, car_t=2730, accel=-0.5)))   # follows
 +    self.assertFalse(any(drive(car_name, car_t=2784, accel=0.0)))    # slows more than asked: stock winning
++
++  @parameterized("car_name", LEAFS)
++  def test_waits_for_inline_gateway(self, car_name):
++    # the heartbeat with status 00 (gateway waiting, relay closed) is not readiness:
++    # faulted until INLINE, clear while inline, faulted again when it is lost
++    faults = drive(car_name, car_t=2730, accel=-0.5, frames=300, gw_status=lambda i: 0x01 if 100 <= i < 200 else 0x00)
++    self.assertTrue(all(faults[:100]) and not any(faults[101:200]) and all(faults[201:]))
++    # OP_ACTIVE (bit 1) alone is not INLINE; no heartbeat at all is not either
++    self.assertTrue(all(drive(car_name, car_t=2730, accel=-0.5, frames=50, gw_status=lambda i: 0x02)))
++    self.assertTrue(all(drive(car_name, car_t=2730, accel=-0.5, frames=50, gw_status=lambda i: None)))
 +
 +  def test_no_clock_never_crashes(self):
 +    # a missing timestamp must not raise in the controller, and can't fault
