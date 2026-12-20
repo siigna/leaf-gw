@@ -2,7 +2,8 @@
 
 For the day the boards arrive. **Bench only, never on a car**, and never on the
 family car. Work through it in order on each board and stop at the first step
-that doesn't match; note the board's number and what you saw.
+that doesn't match; note the board's number and what you saw. Board 0012's
+record is [`docs/rev-a-first-run.md`](../../docs/rev-a-first-run.md).
 
 Net and part names are the schematic's (`hardware/board/schematic/`,
 `hardware/board/out/leaf_gw.net`). "J1" is the harness-cable header, "J2" the

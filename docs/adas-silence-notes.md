@@ -59,10 +59,11 @@ standstill to 2218. openpilot's limit is T 2272 (`T_MAX_ACCEL`, also panda's
 `min_gas`), which 0.8 % of the stock samples exceed, so above 6 m/s we never
 ask for more than stock does and this sample shows no speed dependence to cap
 by. Between 1 and 6 m/s the sample is thin (six or seven cars, a few seconds
-each) and stock was never seen below T 2421 there; that could be a real limit
-or just too little data. No cap was added. Before accelerating a car through
-that range, either sample more of the fleet's 1,172 segments or ask djh20 for
-the T and speed at which his fault fired.
+each) and stock was never seen below T 2421 there. That was too little data:
+on our own car, with the gateway forwarding, stock asked for T 2138 at
+11–22 km/h and T 2350 below 10 km/h ([`rev-a-first-run.md`](rev-a-first-run.md)).
+So stock shows no low-speed cap, and no cap was added. What tripped djh20's
+fault is still unknown; ask him for the T and speed at which it fired.
 
 **Brake lamps.** His car's brake lamps stay dark while openpilot brakes. The
 ADAS unit normally lights them, and his is silent. Ours keeps running, but it
