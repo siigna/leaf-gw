@@ -115,7 +115,60 @@ only add slowing. Letting openpilot accelerate while stock ICC is engaged is a
 separate experiment (does ICC tolerate a car that doesn't follow it?), with a
 rate-limited handover.
 
-Board 0012 was reflashed with the new rule. It has not been driven with it.
+Board 0012 was reflashed with the new rule.
+
+## Second engagement, with the new rule
+
+One engagement of 19 s, 32 to 39 km/h, same street. Three speed-up presses
+worked: stock accelerated, openpilot's request (T about 2370) stayed below
+stock's and never went out, and nothing jumped. Then the driving model asked
+to slow, with no input from the driver, and cruise dropped out. No warning.
+
+From the comma's own full-rate log (times relative to stock ICC going
+inactive):
+
+| time | what |
+|---|---|
+| before −200 ms | the wire carries stock's request, ramping 2531 → 2548 |
+| −190 ms | openpilot's request (2583) passes stock's: the gateway starts substituting. The wire carries openpilot's 2583, 2603, 2600, 2594 for the next 19 frames |
+| −190 to 0 ms | `0x180` (what the VCM reports acting on) climbs from 2540 to 2581, following the wire |
+| 0 ms | the ADAS unit drops cruise: `0x2B0` inactive, `CRUISE_STATE` (`0x30F`, ADAS side) byte 0 `08` → `01` → `00`, `0x28F` byte 2 `44` → `04` |
+| +13 ms | openpilot's frames go inactive: it followed the ADAS unit, it did not lead |
+
+No cancel button was pressed or sent, and `0x288` / `0x28E` / `0x28F` showed
+nothing before 0 ms. So twice now (the first engagement's drop-out has the same
+shape) stock ICC has cancelled about 0.2 s after the gateway began sending a
+request that wasn't its own.
+
+The likeliest reason: the ADAS unit checks that the VCM is acting on what it
+asked for. `0x180` follows the `0x2B0` request by about 160 ms, and the cancel
+came 190 ms after the substitution began, which is that lag plus a few frames.
+Vehicle motion can't be it: 35 counts is about 0.02 m/s², invisible in 0.2 s.
+This is an inference from timing, not a decoded check.
+
+**What it means.** With the stock ADAS unit live, the gateway cannot hold a
+`0x2B0` request different from stock's for more than about 0.2 s, in either
+direction. That is the core of the design, so it needs one of:
+
+- the ADAS unit not seeing the difference: the comma's panda sits inline on
+  V-CAN between the car and the ADAS unit and could rewrite `0x180` on its way
+  there, if the gateway told it stock's own request. That hides the powertrain's
+  real echo from the ADAS unit, which is a safety trade of its own;
+- finding out whether a friction request (`0x1C3`) is checked the same way; if
+  not, openpilot could still add braking through it;
+- steering stock ICC through its own inputs (set speed by spoofed buttons,
+  which sunnypilot's ICBM already does on the Leaf) instead of replacing its
+  requests. That needs no gateway.
+
+None of these is tried.
+
+**A side finding.** Byte 7 of `0x2B0` is not a constant: in active frames its
+top two bits take all four values, with their inverse in the low two bits.
+Across consecutive stock frames the value T − aux/4 ramps smoothly where T alone
+steps, so they are two more low-order bits of the request (14 bits in all).
+The brake marker always has aux 2, inactive frames aux 0. The gateway writes
+aux 0 when it substitutes, a quarter-count of resolution lost, and not a
+format error.
 
 ## What this shows, and what it doesn't
 
