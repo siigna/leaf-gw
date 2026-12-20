@@ -1,5 +1,5 @@
 diff --git a/opendbc/car/nissan/carcontroller.py b/opendbc/car/nissan/carcontroller.py
-index 42f693a2..61f36348 100644
+index 42f693a2..6fa9d4b8 100644
 --- a/opendbc/car/nissan/carcontroller.py
 +++ b/opendbc/car/nissan/carcontroller.py
 @@ -8,6 +8,46 @@ from opendbc.car.nissan.values import CAR, CarControllerParams
@@ -104,7 +104,7 @@ index 42f693a2..61f36348 100644
      self.frame += 1
      return new_actuators, can_sends
 diff --git a/opendbc/car/nissan/carstate.py b/opendbc/car/nissan/carstate.py
-index 9b4df5e2..88d80ad5 100644
+index 9b4df5e2..4cbe9a3b 100644
 --- a/opendbc/car/nissan/carstate.py
 +++ b/opendbc/car/nissan/carstate.py
 @@ -23,6 +23,11 @@ class CarState(CarStateBase):
@@ -119,7 +119,7 @@ index 9b4df5e2..88d80ad5 100644
  
    def update(self, can_parsers) -> structs.CarState:
      cp = can_parsers[Bus.pt]
-@@ -132,6 +137,15 @@ class CarState(CarStateBase):
+@@ -132,6 +137,16 @@ class CarState(CarStateBase):
  
      ret.buttonEvents = create_button_events(self.distance_button, prev_distance_button, {1: ButtonType.gapAdjustCruise})
  
@@ -130,7 +130,8 @@ index 9b4df5e2..88d80ad5 100644
 +      self._feedback_age = 0 if ts != self._feedback_ts else self._feedback_age + 1
 +      self._feedback_ts = ts
 +      self.leaf_feedback = (2067.1 - d) / 0.796 if (ts and self._feedback_age <= 5) else None
-+      ret.accFaulted = self.gw_follow_fault
++      # the gateway sends its heartbeat from power-on; only INLINE says it is bridging Chassis CAN
++      ret.accFaulted = self.gw_follow_fault or not cp_adas.vl["LEAF_GW_HEARTBEAT"]["INLINE"]
 +
      return ret
  
@@ -183,6 +184,158 @@ index 8253d484..31e443b2 100644
      if candidate == CAR.NISSAN_ALTIMA:
        # Altima has EPS on C-CAN unlike the others that have it on V-CAN
        ret.safetyConfigs[0].safetyParam |= NissanSafetyFlags.ALT_EPS_BUS.value
+diff --git a/opendbc/car/nissan/leaf_gw_long.py b/opendbc/car/nissan/leaf_gw_long.py
+new file mode 100644
+index 00000000..e4ae4c91
+--- /dev/null
++++ b/opendbc/car/nissan/leaf_gw_long.py
+@@ -0,0 +1,146 @@
++# Nissan Leaf (ZE1) openpilot longitudinal — the accel→frame spec, dependency-free.
++#
++# Path B: openpilot emits the REAL Leaf ADAS frames (0x2B0 propulsion/regen,
++# 0x1C3 friction brake) on the leaf-gw gateway's control bus (V-CAN). It does NOT
++# silence the stock ADAS ECU, so stock AEB stays live; the inline gateway
++# (github.com/siigna/leaf-gw) re-emits these onto Chassis CAN and yields to a stronger
++# stock request (magnitude arbitration).
++#
++# This module mirrors what the opendbc patch puts in car/nissan (the mapping in
++# carcontroller + the packers in nissancan). It is kept dependency-free so the
++# openpilot->frame->gateway-decode contract is testable without the opendbc graph.
++#
++# 0x2B0 carries T = (b2 << 4) | (b1 & 0xF), with its inverted copy in b1_hi:b0.
++# Higher T = more deceleration. The accel->T curve is the median of 37 stock Leafs'
++# ICC logs (comma's commaCarSegments; acceleration from wheel speed) -- PROVISIONAL,
++# it still needs an active bench / test-car check. Friction braking (0x1C3) keeps
++# StarPilot's pressure gain, also unverified.
++
++ACCEL_MIN = -3.5
++ACCEL_BP = [-0.78, -0.45, -0.11, -0.04, 0.0, 0.05, 0.09, 0.59, 0.79]   # m/s^2
++T_BP     = [2784, 2720, 2656, 2592, 2528, 2464, 2400, 2336, 2272]      # 0x2B0 T
++PROPILOT_ACCEL_MIN = ACCEL_BP[0]    # below this, regen alone isn't enough: friction brake
++ACCEL_MAX = PROPILOT_ACCEL_MAX = ACCEL_BP[-1]
++T_MAX_ACCEL = T_BP[-1]              # lowest T openpilot sends (most acceleration)
++PROPILOT_INACTIVE_RAW = 2595        # stock idle frame dc 53 a2 .. 1b .. 03
++PROPILOT_BRAKE_RAW = 3415           # stock friction-brake marker a8 27 d5 .. 5b .. 09
++BRAKE_MAX = 659
++BRAKE_GAIN = 264.0
++V_EGO_STOPPING = 0.5
++
++LEAF_LONG_BUS = 2   # V-CAN segment the gateway taps (bench-verify)
++LEAF_GW_HEARTBEAT = 0x5FF   # the gateway's 50 Hz "I'm installed and inline" frame on LEAF_LONG_BUS
++
++
++def heartbeat_valid(d):
++  """True for a well-formed leaf-gw heartbeat: 'LGW' version status counter 0 checksum."""
++  return len(d) == 8 and bytes(d[:3]) == b"LGW" and d[3] == 1 and d[6] == 0 and d[7] == (0xFF + sum(d[:7])) & 0xFF
++
++
++# 0x180 follows T about 160 ms later: D = signed 12-bit (b2 << 4 | b3 >> 4),
++# D ~= -0.796 * T + 2067.1 (SHIOKAZE; corr -0.999 on the 37-car fleet). Panda bus 0
++# on the Nissan A harness, bus 1 on the IC harness.
++LEAF_FEEDBACK_ADDR = 0x180
++FOLLOW_LAG = 0.16           # s: 0x180 trails the request by ~160 ms
++FOLLOW_TOL = 60             # T counts; fleet p99.9 residual is 61, max-over-1-s 0 trips
++FOLLOW_WINDOW = 1.0         # s sustained before faulting
++
++
++def feedback_t(d):
++  """T the car is acting on, from a 0x180 frame."""
++  v = (d[2] << 4) | (d[3] >> 4)
++  v = v - 4096 if v & 0x800 else v
++  return (2067.1 - v) / 0.796
++
++
++class FollowMonitor:
++  """One-sided check that the car follows what openpilot sent through the gateway.
++
++  Faults when the car is slowing LESS than openpilot asked (T sent FOLLOW_LAG ago
++  minus the feedback T > FOLLOW_TOL) for FOLLOW_WINDOW seconds: the gateway isn't
++  relaying, or the car isn't obeying. Slowing MORE than asked is allowed: that's
++  stock winning the arbitration, which is the point. Latches until longitudinal goes
++  inactive. Time-based (`now` in seconds), so it's right at any controller rate."""
++
++  def __init__(self):
++    self.hist = []          # (time, T sent)
++    self.bad_since = None
++    self.fault = False
++
++  def update(self, op_t, feedback, active, evaluate, now):
++    if not active or now is None:   # no clock -> can't check; never crash the controller
++      self.hist, self.bad_since, self.fault = [], None, False
++      return False
++    self.hist.append((now, op_t))
++    while len(self.hist) > 1 and self.hist[1][0] <= now - FOLLOW_LAG:
++      self.hist.pop(0)      # keep the newest sample at or before now - LAG, plus everything after
++    t0, lagged = self.hist[0]
++    if (not evaluate or feedback is None or t0 > now - FOLLOW_LAG or
++        any(t == PROPILOT_BRAKE_RAW for _, t in self.hist)):
++      self.bad_since = None
++      return self.fault
++    if lagged - feedback > FOLLOW_TOL:
++      self.bad_since = now if self.bad_since is None else self.bad_since
++      if now - self.bad_since >= FOLLOW_WINDOW:
++        self.fault = True
++    else:
++      self.bad_since = None
++    return self.fault
++
++
++def _clip(v, lo, hi):
++  return lo if v < lo else hi if v > hi else v
++
++
++def _interp(x, xp, fp):
++  if x <= xp[0]:
++    return fp[0]
++  for i in range(1, len(xp)):
++    if x <= xp[i]:
++      return fp[i - 1] + (fp[i] - fp[i - 1]) * (x - xp[i - 1]) / (xp[i] - xp[i - 1])
++  return fp[-1]
++
++
++def gateway_longitudinal(accel, long_active, stopping, v_ego, v_ego_stopping=V_EGO_STOPPING):
++  """Map desired accel (m/s^2) to (T, pressure, active, brake_mode)."""
++  accel = float(_clip(accel, ACCEL_MIN, ACCEL_MAX))
++  brake_mode = long_active and (accel < PROPILOT_ACCEL_MIN or stopping)
++  if long_active:
++    command = PROPILOT_BRAKE_RAW if brake_mode else round(_interp(accel, ACCEL_BP, T_BP))
++  else:
++    command = PROPILOT_INACTIVE_RAW
++  pressure = round(max(0.0, PROPILOT_ACCEL_MIN - accel) * BRAKE_GAIN) if brake_mode else 0
++  if stopping and v_ego < v_ego_stopping:
++    pressure = BRAKE_MAX
++  pressure = int(_clip(pressure, 0, BRAKE_MAX))
++  return command, pressure, bool(long_active), bool(brake_mode)
++
++
++def pack_accel(command, frame, active):
++  """Build the real 0x2B0 propulsion/regen frame (8 bytes) for T = command."""
++  t = int(_clip(int(command), 0, 4095))
++  inverse = (~t) & 0xFFF
++  aux = 2 if t == PROPILOT_BRAKE_RAW else 0   # stock pairs the marker with aux 2
++  return bytes([
++    inverse & 0xFF,
++    (((inverse >> 8) & 0xF) << 4) | (t & 0xF),
++    (t >> 4) & 0xFF,
++    0xAC,
++    0x5B if active else 0x1B,
++    0x00,
++    ((frame & 0xF) << 4) | 0xE,
++    (aux << 2) | ((~aux) & 0x3),
++  ])
++
++
++def pack_brake(pressure, frame, active, brake_mode):
++  """Build the real 0x1C3 friction-brake frame (8 bytes)."""
++  pressure = int(pressure)
++  d = bytearray(8)
++  d[0] = (pressure >> 4) & 0x3F
++  d[1] = (pressure & 0xF) << 4
++  d[4] = 0x64
++  d[5] = (0x80 if active else 0) | (0x04 if brake_mode else 0) | (frame & 0x3)
++  d[6] = 0xFF
++  d[7] = (0x01 + 0xC3 + sum(d[:7])) & 0xFF
++  return bytes(d)
 diff --git a/opendbc/car/nissan/nissancan.py b/opendbc/car/nissan/nissancan.py
 index 24a49e02..e645a73c 100644
 --- a/opendbc/car/nissan/nissancan.py
@@ -243,14 +396,14 @@ index 24a49e02..e645a73c 100644
 +  return CanData(0x1C3, bytes(dat), LEAF_LONG_BUS)
 diff --git a/opendbc/car/nissan/tests/test_leaf_gw.py b/opendbc/car/nissan/tests/test_leaf_gw.py
 new file mode 100644
-index 00000000..0224714d
+index 00000000..4b4dc21d
 --- /dev/null
 +++ b/opendbc/car/nissan/tests/test_leaf_gw.py
-@@ -0,0 +1,109 @@
+@@ -0,0 +1,129 @@
 +from opendbc.car import gen_empty_fingerprint
 +from opendbc.car.nissan.interface import CarInterface
 +from opendbc.can import CANPacker
-+from opendbc.car import Bus, DT_CTRL, structs
++from opendbc.car import Bus, CanData, DT_CTRL, structs
 +from opendbc.car.nissan.nissancan import LEAF_FEEDBACK_ADDR, LEAF_GW_HEARTBEAT, LEAF_LONG_BUS, create_accel_command
 +from opendbc.car.nissan.values import DBC
 +from opendbc.car.nissan.values import CAR, CarControllerParams, NissanSafetyFlags
@@ -319,8 +472,15 @@ index 00000000..0224714d
 +    assert not CP.openpilotLongitudinalControl
 +
 +
-+def _drive(car_t, accel, frames=200, dt=DT_CTRL):
-+  """Run the real interface: openpilot asks for `accel`, the car reports (via 0x180) acting on T `car_t`."""
++def _heartbeat(status, counter):
++  """The gateway's 0x5FF exactly as it sends it: 'LGW' version status counter 0 checksum."""
++  dat = b"LGW\x01" + bytes([status, counter & 0xFF, 0])
++  return CanData(LEAF_GW_HEARTBEAT, dat + bytes([(0xFF + sum(dat)) & 0xFF]), LEAF_LONG_BUS)
++
++
++def _drive(car_t, accel, frames=200, dt=DT_CTRL, gw_status=lambda i: 0x01):
++  """Run the real interface: openpilot asks for `accel`, the car reports (via 0x180) acting on T `car_t`.
++  gw_status(frame) is the gateway's heartbeat status, None for no heartbeat."""
 +  CI = CarInterface(CarInterface.get_params(CAR.NISSAN_LEAF, _fp(), [], True, False, False))
 +  packer = CANPacker(DBC[CAR.NISSAN_LEAF][Bus.pt])
 +  CC = structs.CarControl()
@@ -328,10 +488,13 @@ index 00000000..0224714d
 +  CC.actuators.accel = accel
 +  d = round(-0.796 * car_t + 2067.1)
 +  now, faults = 0, []
++  CI.update([(now, [])])  # the parsers pick up a message from the second update on (first use subscribes it)
 +  for i in range(frames):
 +    wheels = {"WHEEL_SPEED_RR": 36, "WHEEL_SPEED_RL": 36}   # 36 km/h = 10 m/s
 +    msgs = [packer.make_can_msg("WHEEL_SPEEDS_REAR", 0, wheels), packer.make_can_msg("WHEEL_SPEEDS_FRONT", 0, {"WHEEL_SPEED_FR": 36, "WHEEL_SPEED_FL": 36}),
 +            packer.make_can_msg("PROPULSION_FEEDBACK", 0, {"D": d})]
++    if gw_status(i) is not None:
++      msgs.append(_heartbeat(gw_status(i), i))
 +    out = CI.update([(now, msgs)])
 +    faults.append(out.accFaulted)
 +    CI.apply(CC.as_reader(), now)
@@ -356,6 +519,16 @@ index 00000000..0224714d
 +    faults = _drive(car_t=2528, accel=-0.5, frames=round(2.0 / dt), dt=dt)
 +    first = faults.index(True) * dt
 +    assert 1.1 <= first <= 1.3, (dt, first)
++
++
++def test_leaf_long_waits_for_inline_gateway():
++  # the heartbeat with status 00 (gateway waiting, relay closed) is not readiness:
++  # faulted until INLINE, clear while inline, faulted again when it is lost
++  faults = _drive(car_t=2730, accel=-0.5, frames=300, gw_status=lambda i: 0x01 if 100 <= i < 200 else 0x00)
++  assert all(faults[:100]) and not any(faults[101:200]) and all(faults[201:])
++  # OP_ACTIVE (bit 1) alone is not INLINE; no heartbeat at all is not either
++  assert all(_drive(car_t=2730, accel=-0.5, frames=50, gw_status=lambda i: 0x02))
++  assert all(_drive(car_t=2730, accel=-0.5, frames=50, gw_status=lambda i: None))
 diff --git a/opendbc/car/nissan/values.py b/opendbc/car/nissan/values.py
 index 7d6e48a3..968d9442 100644
 --- a/opendbc/car/nissan/values.py

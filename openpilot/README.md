@@ -27,6 +27,21 @@ gates use it:
 - panda (`nissan.h`): in LONG mode the heartbeat is an rx check. If it stops for
   ~1 s, the rx checks go invalid and `controls_allowed` drops.
 
+Finding the gateway and the gateway being ready are different things. A board
+that is still waiting, with its relay closed, sends the heartbeat too, with
+status `00`; it sends `01` (the `INLINE` bit) once it bridges Chassis CAN, and
+only then acts on openpilot's frames. So readiness has its own two gates:
+
+- panda (`nissan.h`): in LONG mode nothing is allowed until a valid heartbeat
+  has `INLINE` set, and `controls_allowed` drops on the first frame after one
+  without it.
+- `carstate.py`: `accFaulted` while the heartbeat's `INLINE` is clear, so
+  openpilot won't engage and disengages if it is lost.
+
+Only the mainline opendbc patches have the readiness gates so far; the fork
+patch sets (`sunnypilot/`, `starpilot/`, `retropilot/`, `flowpilot/`,
+`phr00t/`) still gate on the heartbeat's presence alone.
+
 ## Follow check (0x180)
 
 The heartbeat proves a gateway is installed. The follow check shows the car's
