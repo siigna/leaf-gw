@@ -34,8 +34,35 @@ other half.
 ICC fault), after which the car ignored propulsion requests until restarted. It
 stopped once his requests were capped by a speed-dependent maximum taken from
 stock ACC logs. Our `ACCEL_BP` / `T_BP` curve (`openpilot/leaf_gw_long.py`) is
-the fleet median and has no speed-dependent cap. To do: take the highest stock
-request by speed from the 37-car logs and bound ours by it.
+the fleet median and has no speed-dependent cap.
+
+The same 107 segments (250,004 active `0x2B0` samples from 27 cars; lower T is
+more acceleration) give the strongest stock request by speed:
+
+| speed, m/s | samples | cars | lowest T | 0.1 % | 1 % |
+|---|---:|---:|---:|---:|---:|
+| 0–1 | 2,405 | 6 | 2218 | 2220 | 2258 |
+| 1–2 | 1,992 | 6 | 2511 | 2513 | 2591 |
+| 2–4 | 3,805 | 7 | 2421 | 2423 | 2436 |
+| 4–6 | 1,801 | 6 | 2515 | 2517 | 2539 |
+| 6–8 | 3,167 | 7 | 2228 | 2229 | 2254 |
+| 8–10 | 6,720 | 9 | 2206 | 2207 | 2214 |
+| 10–13 | 18,228 | 12 | 2230 | 2252 | 2317 |
+| 13–16 | 15,663 | 12 | 2219 | 2229 | 2273 |
+| 16–20 | 48,211 | 19 | 2261 | 2265 | 2291 |
+| 20–25 | 53,296 | 15 | 2247 | 2248 | 2264 |
+| 25–30 | 63,353 | 13 | 2198 | 2199 | 2258 |
+| 30–40 | 31,363 | 8 | 2215 | 2220 | 2359 |
+
+From 6 m/s up, stock goes to about T 2200–2260 at every speed, and from a
+standstill to 2218. openpilot's limit is T 2272 (`T_MAX_ACCEL`, also panda's
+`min_gas`), which 0.8 % of the stock samples exceed, so above 6 m/s we never
+ask for more than stock does and this sample shows no speed dependence to cap
+by. Between 1 and 6 m/s the sample is thin (six or seven cars, a few seconds
+each) and stock was never seen below T 2421 there; that could be a real limit
+or just too little data. No cap was added. Before accelerating a car through
+that range, either sample more of the fleet's 1,172 segments or ask djh20 for
+the T and speed at which his fault fired.
 
 **Brake lamps.** His car's brake lamps stay dark while openpilot brakes. The
 ADAS unit normally lights them, and his is silent. Ours keeps running, but it
