@@ -24,7 +24,7 @@ index 6483d9c..1743140 100644
  VAL_ 1228 PROPILOT_NA_MSGS 0 "NO_MSG" 1 "NA_FRONT_CAMERA_IMPARED" 2 "STEERING_ASSIST_ON_STANDBY" 3 "NA_PARKING_ASSIST_ENABLED" 4 "STEER_ASSIST_CURRENTLY_NA" 5 "NA_BAD_WEATHER" 6 "NA_PARK_BRAKE_ON" 7 "NA_SEATBELT_NOT_FASTENED" ;
  VAL_ 1228 BOTTOM_MSG 0 "OK_STEER_ASSIST_SETTINGS" 1 "NO_MSG" 2 "PRESS_SET_TO_SET_SPEED" 3 "PRESS_RES_SET_TO_CHANGE_SPEED" 4 "PRESS_RES_TO_RESTART" 5 "NO_MSG" 6 "CRUISE_NOT_AVAIL" 7 "NO_MSG" ;
 diff --git a/panda/board/safety/safety_nissan.h b/panda/board/safety/safety_nissan.h
-index 1f44238..b4f6f33 100644
+index 1f44238..470b229 100644
 --- a/panda/board/safety/safety_nissan.h
 +++ b/panda/board/safety/safety_nissan.h
 @@ -19,6 +19,31 @@ const CanMsg NISSAN_TX_MSGS[] = {
@@ -59,7 +59,7 @@ index 1f44238..b4f6f33 100644
  // Signals duplicated below due to the fact that these messages can come in on either CAN bus, depending on car model.
  AddrCheckStruct nissan_addr_checks[] = {
    {.msg = {{0x2, 0, 5, .expected_timestep = 10000U},
-@@ -35,10 +60,34 @@ AddrCheckStruct nissan_addr_checks[] = {
+@@ -35,10 +60,35 @@ AddrCheckStruct nissan_addr_checks[] = {
             {0x1cc, 0, 4, .expected_timestep = 10000U}}}, // DOORS_LIGHTS (10Hz) / BRAKE (100Hz)
  };
  #define NISSAN_ADDR_CHECK_LEN (sizeof(nissan_addr_checks) / sizeof(nissan_addr_checks[0]))
@@ -91,10 +91,39 @@ index 1f44238..b4f6f33 100644
  // EPS Location. false = V-CAN, true = C-CAN
  bool nissan_alt_eps = false;
 +bool nissan_leaf_long = false;
++bool nissan_gw_inline = false;  // leaf-gw: the gateway's last heartbeat had INLINE set
  
  static int nissan_rx_hook(CANPacket_t *to_push) {
  
-@@ -105,8 +154,14 @@ static int nissan_tx_hook(CANPacket_t *to_send) {
+@@ -93,6 +143,27 @@ static int nissan_rx_hook(CANPacket_t *to_push) {
+       pcm_cruise_check(cruise_engaged);
+     }
+ 
++    // leaf-gw heartbeat (0x5FF): 'L' 'G' 'W' version status counter 0 checksum, with
++    // checksum = (0xFF + sum of bytes 0..6) & 0xFF. Status bit 0 is INLINE: the
++    // gateway is bridging Chassis CAN and will act on our commands. A gateway that
++    // is still waiting (its relay closed) sends the heartbeat too, with INLINE clear.
++    // No controls until it reports INLINE, and none once it stops reporting it
++    // (the heartbeat going silent is the rx check's job)
++    if (nissan_leaf_long) {
++      if ((addr == 0x5ff) && (bus == NISSAN_GW_BUS)) {
++        uint8_t sum = 0xFFU;
++        for (int i = 0; i < 7; i++) {
++          sum += GET_BYTE(to_push, i);
++        }
++        bool hb_valid = (GET_BYTE(to_push, 0) == (uint8_t)'L') && (GET_BYTE(to_push, 1) == (uint8_t)'G') &&
++                        (GET_BYTE(to_push, 2) == (uint8_t)'W') && (GET_BYTE(to_push, 7) == sum);
++        nissan_gw_inline = hb_valid && ((GET_BYTE(to_push, 4) & 0x1U) != 0U);
++      }
++      if (!nissan_gw_inline) {
++        controls_allowed = false;
++      }
++    }
++
+     generic_rx_checks((addr == 0x169) && (bus == 0));
+   }
+   return valid;
+@@ -105,8 +176,14 @@ static int nissan_tx_hook(CANPacket_t *to_send) {
    int addr = GET_ADDR(to_send);
    bool violation = false;
  
@@ -111,7 +140,7 @@ index 1f44238..b4f6f33 100644
    }
  
    // steer cmd checks
-@@ -128,6 +183,23 @@ static int nissan_tx_hook(CANPacket_t *to_send) {
+@@ -128,6 +205,23 @@ static int nissan_tx_hook(CANPacket_t *to_send) {
      violation |= ((GET_BYTE(to_send, 1) & 0x3dU) > 0U);
    }
  
@@ -135,13 +164,14 @@ index 1f44238..b4f6f33 100644
    if (violation) {
      tx = 0;
    }
-@@ -158,7 +230,13 @@ static int nissan_fwd_hook(int bus_num, int addr) {
+@@ -158,7 +252,14 @@ static int nissan_fwd_hook(int bus_num, int addr) {
  }
  
  static const addr_checks* nissan_init(uint16_t param) {
 -  nissan_alt_eps = param ? 1 : 0;
 +  nissan_alt_eps = GET_FLAG(param, NISSAN_PARAM_ALT_EPS_BUS);
 +  nissan_leaf_long = GET_FLAG(param, NISSAN_PARAM_LEAF_LONG);
++  nissan_gw_inline = false;
 +  if (nissan_leaf_long) {
 +    nissan_rx_checks = (addr_checks){nissan_leaf_long_addr_checks, NISSAN_LEAF_LONG_ADDR_CHECK_LEN};
 +  } else {
@@ -177,7 +207,7 @@ index 7724705..26e7ed3 100644
            continue
          self.assertFalse(self._tx(msg), f"transmit of {addr=:#x} {bus=} from {test_name} during {current_test} was allowed")
 diff --git a/panda/tests/safety/test_nissan.py b/panda/tests/safety/test_nissan.py
-index 80d97f5..f103e6f 100644
+index 80d97f5..a6c4f6a 100644
 --- a/panda/tests/safety/test_nissan.py
 +++ b/panda/tests/safety/test_nissan.py
 @@ -1,6 +1,6 @@
@@ -206,7 +236,7 @@ index 80d97f5..f103e6f 100644
      self.safety = libpanda_py.libpanda
      self.safety.set_safety_hooks(Panda.SAFETY_NISSAN, 0)
      self.safety.init_tests()
-@@ -99,5 +99,141 @@ class TestNissanLeafSafety(TestNissanSafety):
+@@ -99,5 +99,176 @@ class TestNissanLeafSafety(TestNissanSafety):
      pass
  
  
@@ -233,6 +263,7 @@ index 80d97f5..f103e6f 100644
 +    self.safety = libpanda_py.libpanda
 +    self.safety.set_safety_hooks(Panda.SAFETY_NISSAN, Panda.FLAG_NISSAN_LEAF_LONG)
 +    self.safety.init_tests()
++    self._rx(self._heartbeat_msg())  # an inline gateway: without it nothing is allowed
 +
 +  def _accel_msg(self, command, active=True):
 +    t = int(command)
@@ -256,9 +287,43 @@ index 80d97f5..f103e6f 100644
 +    dat[7] = (0x01 + 0xC3 + sum(dat[:7])) & 0xFF
 +    return _msg(self.GW_BUS, 0x1c3, dat)
 +
-+  def _heartbeat_msg(self, counter=0, bus=GW_BUS):
-+    dat = bytes(b"LGW\x01\x01") + bytes([counter & 0xF, 0])
++  def _heartbeat_msg(self, counter=0, bus=GW_BUS, status=0x01):
++    dat = bytes(b"LGW\x01") + bytes([status, counter & 0xF, 0])
 +    return _msg(bus, 0x5ff, dat + bytes([(0xFF + sum(dat)) & 0xFF]))
++
++  def test_leaf_gateway_must_be_inline(self):
++    # a waiting gateway (status 00) sends the heartbeat too: no controls until INLINE
++    self.safety.set_safety_hooks(Panda.SAFETY_NISSAN, Panda.FLAG_NISSAN_LEAF_LONG)
++    for _ in range(3):
++      self.safety.set_controls_allowed(True)
++      self._rx(self._heartbeat_msg(status=0x00))
++      self.assertFalse(self.safety.get_controls_allowed())
++    # ... and engaging cruise while it waits allows nothing
++    self._rx(self._pcm_status_msg(False))
++    self._rx(self._pcm_status_msg(True))
++    self.assertFalse(self.safety.get_controls_allowed())
++    self.assertFalse(self._tx(self._accel_msg(2400)))
++
++    # inline: cruise engaging now allows controls
++    self._rx(self._heartbeat_msg(status=0x01))
++    self._rx(self._pcm_status_msg(False))
++    self._rx(self._pcm_status_msg(True))
++    self.assertTrue(self.safety.get_controls_allowed())
++    self.assertTrue(self._tx(self._accel_msg(2400)))
++
++    # OP_ACTIVE (bit 1) alone is not INLINE; neither is a frame with a bad checksum
++    for msg in (self._heartbeat_msg(status=0x02), _msg(self.GW_BUS, 0x5ff, b"LGW\x01\x01\x00\x00\x00")):
++      self._rx(self._heartbeat_msg(status=0x01))
++      self.safety.set_controls_allowed(True)
++      self._rx(msg)
++      self.assertFalse(self.safety.get_controls_allowed())
++
++    # readiness lost: controls drop
++    self._rx(self._heartbeat_msg(status=0x01))
++    self.safety.set_controls_allowed(True)
++    self._rx(self._heartbeat_msg(status=0x00))
++    self.assertFalse(self.safety.get_controls_allowed())
++    self.assertFalse(self._tx(self._accel_msg(2400)))
 +
 +  def test_leaf_gas_limits(self):
 +    for allowed in (True, False):
@@ -539,7 +604,7 @@ index e00265a..8b92332 100644
      self.frame += 1
      return new_actuators, can_sends
 diff --git a/selfdrive/car/nissan/carstate.py b/selfdrive/car/nissan/carstate.py
-index bbba92d..95792f2 100644
+index bbba92d..5e435f3 100644
 --- a/selfdrive/car/nissan/carstate.py
 +++ b/selfdrive/car/nissan/carstate.py
 @@ -20,6 +20,12 @@ class CarState(CarStateBase):
@@ -555,7 +620,7 @@ index bbba92d..95792f2 100644
    def update(self, cp, cp_adas, cp_cam):
      ret = car.CarState.new_message()
  
-@@ -115,6 +121,15 @@ class CarState(CarStateBase):
+@@ -115,6 +121,16 @@ class CarState(CarStateBase):
        self.lkas_hud_msg = copy.copy(cp_adas.vl["PROPILOT_HUD"])
        self.lkas_hud_info_msg = copy.copy(cp_adas.vl["PROPILOT_HUD_INFO_MSG"])
  
@@ -566,12 +631,13 @@ index bbba92d..95792f2 100644
 +      self._feedback_age = 0 if ts != self._feedback_ts else self._feedback_age + 1
 +      self._feedback_ts = ts
 +      self.leaf_feedback = (2067.1 - d) / 0.796 if (ts and self._feedback_age <= 5) else None
-+      ret.accFaulted = self.gw_follow_fault
++      # the gateway sends its heartbeat from power-on; only INLINE says it is bridging Chassis CAN
++      ret.accFaulted = self.gw_follow_fault or not cp_adas.vl["LEAF_GW_HEARTBEAT"]["INLINE"]
 +
      return ret
  
    @staticmethod
-@@ -220,6 +235,11 @@ class CarState(CarStateBase):
+@@ -220,6 +236,11 @@ class CarState(CarStateBase):
      signals.append(("STEER_TORQUE_DRIVER", "STEER_TORQUE_SENSOR"))
      checks.append(("STEER_TORQUE_SENSOR", 100))
  
@@ -583,7 +649,19 @@ index bbba92d..95792f2 100644
      return CANParser(DBC[CP.carFingerprint]["pt"], signals, checks, 0)
  
    @staticmethod
-@@ -347,4 +367,9 @@ class CarState(CarStateBase):
+@@ -332,6 +353,11 @@ class CarState(CarStateBase):
+         ("LKAS", 100),
+       ]
+ 
++    if CP.carFingerprint in (CAR.LEAF, CAR.LEAF_IC) and CP.openpilotLongitudinalControl:
++      # leaf-gw readiness: the gateway's heartbeat status
++      signals.append(("INLINE", "LEAF_GW_HEARTBEAT"))
++      checks.append(("LEAF_GW_HEARTBEAT", 50))
++
+     return CANParser(DBC[CP.carFingerprint]["pt"], signals, checks, 2)
+ 
+   @staticmethod
+@@ -347,4 +373,9 @@ class CarState(CarStateBase):
        checks.append(("STEER_TORQUE_SENSOR", 100))
        return CANParser(DBC[CP.carFingerprint]["pt"], signals, checks, 0)
  
@@ -718,10 +796,10 @@ new file mode 100644
 index 0000000..e69de29
 diff --git a/selfdrive/car/nissan/tests/test_leaf_gw.py b/selfdrive/car/nissan/tests/test_leaf_gw.py
 new file mode 100644
-index 0000000..a1ebf1a
+index 0000000..459aebf
 --- /dev/null
 +++ b/selfdrive/car/nissan/tests/test_leaf_gw.py
-@@ -0,0 +1,278 @@
+@@ -0,0 +1,292 @@
 +#!/usr/bin/env python3
 +# Leaf longitudinal via the inline leaf-gw Chassis CAN gateway (github.com/siigna/leaf-gw).
 +import unittest
@@ -905,8 +983,9 @@ index 0000000..a1ebf1a
 +    _, sent = self._run_controller(False, -2.5)
 +    self.assertFalse({0x2B0, 0x1C3} & {addr for addr, _ in sent})
 +
-+  def _drive(self, car_t, accel, car_name=CAR.LEAF, frames=250, dt=0.01):
-+    """Run the real interface: openpilot asks for `accel`, the car reports (via 0x180) acting on T `car_t`."""
++  def _drive(self, car_t, accel, car_name=CAR.LEAF, frames=250, dt=0.01, gw_status=lambda i: 0x01):
++    """Run the real interface: openpilot asks for `accel`, the car reports (via 0x180) acting on T `car_t`.
++    gw_status(frame) is the gateway's heartbeat status, None for no heartbeat."""
 +    CI = CarInterface(_get_params(car_name, _fp(car_name=car_name), True), CarController, CarState)
 +    self.assertIn(LEAF_FEEDBACK_ADDR, CI.cp.vl if car_name == CAR.LEAF else CI.cp_cam.vl)
 +    packer = CANPacker("nissan_leaf_2018")
@@ -916,16 +995,29 @@ index 0000000..a1ebf1a
 +    d = round(-0.796 * car_t + 2067.1)
 +    fb_bus = 0 if car_name == CAR.LEAF else 1
 +    faults, now = [], 0
-+    for _ in range(frames):
++    for i in range(frames):
 +      msgs = [packer.make_can_msg("WHEEL_SPEEDS_REAR", 0, {"WHEEL_SPEED_RR": 36, "WHEEL_SPEED_RL": 36}),   # 36 km/h = 10 m/s
 +              packer.make_can_msg("WHEEL_SPEEDS_FRONT", 0, {"WHEEL_SPEED_FR": 36, "WHEEL_SPEED_FL": 36}),
 +              packer.make_can_msg("PROPULSION_FEEDBACK", fb_bus, {"D": d})]
++      if gw_status(i) is not None:
++        # the gateway's 0x5FF exactly as it sends it: 'LGW' version status counter 0 checksum
++        dat = b"LGW\x01" + bytes([gw_status(i), i & 0xFF, 0])
++        msgs.append([LEAF_GW_HEARTBEAT, 0, dat + bytes([(0xFF + sum(dat)) & 0xFF]), LEAF_LONG_BUS])
 +      out = CI.update(CC, [can_list_to_can_capnp(msgs)])
 +      faults.append(out.accFaulted)
 +      CI.apply(CC, None, now)
 +      now += int(dt * 1e9)
 +    self.assertAlmostEqual(CI.CS.leaf_feedback, car_t, delta=1)
 +    return faults
++
++  def test_long_waits_for_inline_gateway(self):
++    # the heartbeat with status 00 (gateway waiting, relay closed) is not readiness:
++    # faulted until INLINE, clear while inline, faulted again when it is lost
++    faults = self._drive(car_t=2730, accel=-0.5, frames=300, gw_status=lambda i: 0x01 if 100 <= i < 200 else 0x00)
++    self.assertTrue(all(faults[:100]) and not any(faults[101:200]) and all(faults[201:]))
++    # OP_ACTIVE (bit 1) alone is not INLINE; no heartbeat at all is not either
++    self.assertTrue(all(self._drive(car_t=2730, accel=-0.5, frames=50, gw_status=lambda i: 0x02)))
++    self.assertTrue(all(self._drive(car_t=2730, accel=-0.5, frames=50, gw_status=lambda i: None)))
 +
 +  def test_follow_check_faults_when_car_slows_less_than_asked(self):
 +    # openpilot asks for -0.5 m/s^2 (T ~2730) but the car acts on T 2528 (~0): not relaying
