@@ -251,6 +251,9 @@ bench step as pinning which V-CAN segment is panda bus 2.)
 - magnitude arbitration — the gateway never silences the ADAS unit, so the stock
   request stays live; `leaf_arb_*` forward whichever side commands more braking
   and always yield to a stronger stock request. That is how stock AEB survives.
+  It also means openpilot can add slowing but never accelerate harder than
+  stock ICC, which stays engaged and keeps regulating to its own set speed
+  ([`docs/rev-a-first-run.md`](docs/rev-a-first-run.md), "First engagement");
 - the gateway **heartbeat** (`0x5FF`, 50 Hz, sent on the V-CAN port): openpilot
   only offers longitudinal when it sees it at startup, and panda drops control if
   it stops, so openpilot can't think it is driving when no gateway is inline.

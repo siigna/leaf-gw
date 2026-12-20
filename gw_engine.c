@@ -65,8 +65,7 @@ gw_action gw_on_adas_frame(const gw_state *s, uint32_t now_ms,
     /* LEAF_ID_ACCEL */
     if (!leaf_2b0_valid(in)) return GW_FORWARD;
     int stock_c = leaf_2b0_command(in);
-    bool stock_a = leaf_2b0_active(in);
-    int chosen = leaf_arb_command(m, s->op_command, s->op_accel_active, stock_c, stock_a);
+    int chosen = leaf_arb_command(m, s->op_command, s->op_accel_active, stock_c);
     if (chosen == stock_c) return GW_FORWARD;         /* stock won -> untouched */
     uint8_t counter = (in[6] >> 4) & 0x0F;            /* keep the ADAS rolling counter */
     leaf_2b0_encode(out, chosen, true, counter);

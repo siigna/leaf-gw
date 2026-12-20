@@ -132,12 +132,13 @@ int leaf_arb_pressure(leaf_mode_t m, int op_press, bool op_active, int stock_pre
     return op;
 }
 
-int leaf_arb_command(leaf_mode_t m, int op_cmd, bool op_active, int stock_cmd, bool stock_active) {
-    if (m == LEAF_PASSTHROUGH) return stock_cmd;
-    int op = op_active ? op_cmd : LEAF_2B0_IDLE;   /* inactive op = idle */
-    /* Stock wins only when it is actually decelerating (above ~0 m/s^2) AND asking for
-     * more than op. Higher T = more deceleration; the brake marker is the highest. A
-     * stock frame sitting at idle/coast must not block op's acceleration. */
-    if (stock_active && stock_cmd > LEAF_2B0_ZERO && stock_cmd > op) return stock_cmd;
-    return op;
+int leaf_arb_command(leaf_mode_t m, int op_cmd, bool op_active, int stock_cmd) {
+    if (m == LEAF_PASSTHROUGH || !op_active) return stock_cmd;
+    /* The stock ADAS unit keeps running its own cruise control, so two controllers are
+     * live. Higher T = more deceleration (the brake marker is the highest): send whichever
+     * asks for more. openpilot can add slowing but never acceleration beyond stock's, and
+     * the larger of two smooth requests can't jump when the winner changes. A fixed "zero"
+     * line to tell stock's deceleration from its cruising did jump: stock holds a speed
+     * at about T 2560, right on such a line (first engagement, 2026-12-20). */
+    return op_cmd > stock_cmd ? op_cmd : stock_cmd;
 }

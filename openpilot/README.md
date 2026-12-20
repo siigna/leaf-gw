@@ -74,8 +74,12 @@ engage stock ProPILOT (ICC) as usual, panda keys `controls_allowed` off its crui
 state (`0x30f`), and openpilot supplies the acceleration. With `pcmCruise = False`
 openpilot would cancel the stock cruise (`controlsd`: cancel when cruise is on and
 not `pcmCruise`) that panda needs, so it could never engage. Stock ICC keeps
-sending its own requests and the gateway arbitrates. At a stop, stock ICC's
-brake hold wins, so `autoResumeSng` stays off; resume with the stock button.
+sending its own requests and the gateway arbitrates: whichever asks for more
+slowing goes out. So the car's speed is the lower of what stock ICC and
+openpilot want. openpilot can slow the car below stock's set speed (curves,
+lights, a lead it reacts to earlier) but cannot accelerate harder than stock or
+past its set speed. At a stop, stock ICC's brake hold wins, so `autoResumeSng`
+stays off; resume with the stock button.
 `opendbc/car/nissan/tests/test_leaf_gw.py` (in the patch) pins this.
 
 ## Files

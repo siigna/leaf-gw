@@ -96,28 +96,37 @@ static void test_mode(void) {
 }
 
 static void test_arbitration(void) {
-    /* passthrough: always the stock value, ignore op */
+    /* passthrough, or openpilot inactive: always the stock value */
     EQ(leaf_arb_pressure(LEAF_PASSTHROUGH, 500, true, 0, false), 0);
-    EQ(leaf_arb_command(LEAF_PASSTHROUGH, 2300, true, LEAF_2B0_IDLE, false), LEAF_2B0_IDLE);
+    EQ(leaf_arb_command(LEAF_PASSTHROUGH, 2700, true, LEAF_2B0_IDLE), LEAF_2B0_IDLE);
+    EQ(leaf_arb_command(LEAF_ACTIVE, 2700, false, 2304), 2304);
 
-    /* engaged, stock idle/inactive: op gets its way (accel and regen) */
-    EQ(leaf_arb_command(LEAF_ACTIVE, 2300, true, LEAF_2B0_IDLE, false), 2300);   /* op accel */
-    EQ(leaf_arb_command(LEAF_ACTIVE, 2780, true, LEAF_2B0_IDLE, false), 2780);   /* op regen */
+    /* 0x2B0: whichever asks for more slowing (higher T) goes out */
+    EQ(leaf_arb_command(LEAF_ACTIVE, 2780, true, LEAF_2B0_IDLE), 2780);            /* op regen vs stock idle */
+    EQ(leaf_arb_command(LEAF_ACTIVE, 2600, true, 2400), 2600);                     /* op slows a stock that accelerates */
+    EQ(leaf_arb_command(LEAF_ACTIVE, LEAF_2B0_BRAKE, true, 2600), LEAF_2B0_BRAKE); /* op brakes harder than stock regens */
+    EQ(leaf_arb_command(LEAF_ACTIVE, 2600, true, 2780), 2780);                     /* stock regens harder */
+    EQ(leaf_arb_command(LEAF_ACTIVE, 2300, true, LEAF_2B0_BRAKE), LEAF_2B0_BRAKE); /* stock brakes vs accelerating op */
+
+    /* openpilot never out-accelerates stock: not against a cruising, idle or accelerating stock */
+    EQ(leaf_arb_command(LEAF_ACTIVE, 2396, true, 2560), 2560);
+    EQ(leaf_arb_command(LEAF_ACTIVE, 2300, true, LEAF_2B0_IDLE), LEAF_2B0_IDLE);
+    EQ(leaf_arb_command(LEAF_ACTIVE, 2300, true, 2400), 2400);
+    EQ(leaf_arb_command(LEAF_ACTIVE, 2400, true, 2300), 2400);                     /* ... and can ask for less than stock */
+
+    /* no jump when the winner changes: with openpilot's request fixed, a stock request moving
+     * one count moves the output by at most one count, across the whole range. (The old rule
+     * switched to openpilot's value when stock crossed a fixed ~0 m/s^2 line.) */
+    for (int op = 2272; op <= LEAF_2B0_BRAKE; op += 127)
+        for (int stock = 2200; stock < LEAF_2B0_BRAKE; stock++) {
+            int d = leaf_arb_command(LEAF_ACTIVE, op, true, stock + 1) - leaf_arb_command(LEAF_ACTIVE, op, true, stock);
+            CHECK(d == 0 || d == 1);
+        }
+
+    /* 0x1C3 pressure: the same rule */
     EQ(leaf_arb_pressure(LEAF_ACTIVE, 50, true, 0, false), 50);
-
-    /* engaged, stock decelerating HARDER than op: stock always wins */
-    EQ(leaf_arb_command(LEAF_ACTIVE, 2300, false, LEAF_2B0_BRAKE, true), LEAF_2B0_BRAKE);  /* stock brakes vs idle op */
-    EQ(leaf_arb_command(LEAF_ACTIVE, 2300, true, LEAF_2B0_BRAKE, true), LEAF_2B0_BRAKE);   /* ... vs accelerating op */
-    EQ(leaf_arb_command(LEAF_ACTIVE, 2600, true, 2780, true), 2780);                       /* stock regens harder */
-    EQ(leaf_arb_pressure(LEAF_ACTIVE, 50, true, 300, true), 300);                          /* AEB pressure wins */
-
-    /* engaged, op decelerates harder than a mild stock request: op wins */
-    EQ(leaf_arb_command(LEAF_ACTIVE, LEAF_2B0_BRAKE, true, 2600, true), LEAF_2B0_BRAKE);
+    EQ(leaf_arb_pressure(LEAF_ACTIVE, 50, true, 300, true), 300);                  /* AEB pressure wins */
     EQ(leaf_arb_pressure(LEAF_ACTIVE, 300, true, 50, true), 300);
-
-    /* engaged, stock active but accelerating / at ~0 must not block op */
-    EQ(leaf_arb_command(LEAF_ACTIVE, 2300, true, LEAF_2B0_ZERO, true), 2300);
-    EQ(leaf_arb_command(LEAF_ACTIVE, 2600, true, 2400, true), 2600);
 }
 
 static void test_engine(void) {
@@ -151,16 +160,34 @@ static void test_engine(void) {
     gw_set_op(&s, 1000, true, true, 200, false, 0);
     CHECK(gw_on_adas_frame(&s, 1100, LEAF_ID_BRAKE, IDLE_1C3, out) == GW_FORWARD);
 
-    /* engaged, op accel, stock 2B0 idle in Park state -> substitute op command,
+    /* engaged, op regen, stock 2B0 idle in Park state -> substitute op command,
      * keeping the stock byte-3 state field and counter */
     gw_init(&s, 50);
-    gw_set_op(&s, 1000, true, false, 0, true, 2300);
+    gw_set_op(&s, 1000, true, false, 0, true, 2700);
     CHECK(gw_on_adas_frame(&s, 1000, LEAF_ID_ACCEL, PARK_2B0, out) == GW_SUBSTITUTE);
     CHECK(leaf_2b0_valid(out));
-    EQ(leaf_2b0_command(out), 2300);
+    EQ(leaf_2b0_command(out), 2700);
     EQ(out[3], PARK_2B0[3]);
     CHECK(leaf_2b0_active(out));
     EQ(out[6] >> 4, PARK_2B0[6] >> 4);
+
+    /* engaged, op accel against the same idle stock frame -> forward stock untouched */
+    gw_init(&s, 50);
+    gw_set_op(&s, 1000, true, false, 0, true, 2300);
+    CHECK(gw_on_adas_frame(&s, 1000, LEAF_ID_ACCEL, PARK_2B0, out) == GW_FORWARD);
+    CHECK(memcmp(out, PARK_2B0, 8) == 0);
+
+    /* the first engagement on a car (2026-12-20): stock holds 32 km/h at T ~2560 and dips
+     * under 2530 now and then; openpilot asks for T 2396 throughout. Every stock frame must
+     * go out untouched, the dips too. (The old rule sent 2396 on the dips: a 150-count jump.) */
+    gw_init(&s, 50);
+    gw_set_op(&s, 1000, true, false, 0, true, 2396);
+    for (int stock = 2500; stock <= 2580; stock++) {
+        uint8_t in[8];
+        leaf_2b0_encode(in, stock, true, (uint8_t)(stock & 0x0F));
+        CHECK(gw_on_adas_frame(&s, 1000, LEAF_ID_ACCEL, in, out) == GW_FORWARD);
+        CHECK(memcmp(out, in, 8) == 0);
+    }
 
     /* engaged, stock friction-brake marker beats op accel -> forward stock untouched */
     gw_init(&s, 50);
@@ -216,26 +243,27 @@ static void op_frame_scenarios(uint32_t b) {
     uint8_t out[8];
 
     /* the 0x2B0 stream stops; valid INACTIVE 0x1C3 frames keep coming (ordinary
-     * traffic while accelerating, and the brake half of a disengage whose 0x2B0
-     * half was lost). The old accel request must expire with its own age. */
+     * traffic without friction braking, and the brake half of a disengage whose 0x2B0
+     * half was lost). The old 0x2B0 request must expire with its own age. */
     gw_init(&s, 50);
-    op_accel(&s, b, 2272, true, 0); op_brake(&s, b, 0, false, 0);
-    stock_out(&s, b, 2272, -1);
+    op_accel(&s, b, 2700, true, 0); op_brake(&s, b, 0, false, 0);
+    stock_out(&s, b, 2700, -1);
     for (uint32_t t = 10; t <= 1000; t += 10) {
         op_brake(&s, b + t, 0, false, t / 10);
-        stock_out(&s, b + t, t <= 50 ? 2272 : -1, -1);
+        stock_out(&s, b + t, t <= 50 ? 2700 : -1, -1);
     }
 
     /* the 0x1C3 stream stops; active 0x2B0 frames keep coming. Neither the old
-     * friction-brake request nor the fresh accel request may go out. */
+     * friction-brake request nor the fresh 0x2B0 request may go out. */
     gw_init(&s, 50);
     op_accel(&s, b, 3415, true, 0); op_brake(&s, b, 264, true, 0);
     stock_out(&s, b, 3415, 264);
     for (uint32_t t = 10; t <= 1000; t += 10) {
-        op_accel(&s, b + t, 2272, true, t / 10);
-        stock_out(&s, b + t, t <= 50 ? 2272 : -1, t <= 50 ? 264 : -1);
-        if (t == 10) {  /* both fresh: the exact frames of the 2026-12-18 review's replay */
-            static const uint8_t A[8] = {0x1f,0x70,0x8e,0xac,0x5b,0x00,0x0e,0x03};
+        op_accel(&s, b + t, 2700, true, t / 10);
+        stock_out(&s, b + t, t <= 50 ? 2700 : -1, t <= 50 ? 264 : -1);
+        if (t == 10) {  /* both fresh: exact frames (0x1C3 as in the 2026-12-18 review's replay) */
+            uint8_t A[8];   /* T 2700, active, stock's counter and byte-3 state */
+            leaf_2b0_encode(A, 2700, true, IDLE_2B0[6] >> 4); A[3] = IDLE_2B0[3]; A[4] |= 0x40;
             static const uint8_t B[8] = {0x10,0x80,0x00,0x00,0x64,0x84,0xff,0x3b};
             gw_on_adas_frame(&s, b + t, LEAF_ID_ACCEL, IDLE_2B0, out); CHECK(memcmp(out, A, 8) == 0);
             gw_on_adas_frame(&s, b + t, LEAF_ID_BRAKE, IDLE_1C3, out); CHECK(memcmp(out, B, 8) == 0);
@@ -244,41 +272,41 @@ static void op_frame_scenarios(uint32_t b) {
 
     /* both stop: 50 ms still passes, 51 ms does not */
     gw_init(&s, 50);
-    op_accel(&s, b, 2272, true, 0); op_brake(&s, b, 0, false, 0);
-    stock_out(&s, b + 50, 2272, -1);
+    op_accel(&s, b, 2700, true, 0); op_brake(&s, b, 0, false, 0);
+    stock_out(&s, b + 50, 2700, -1);
     stock_out(&s, b + 51, -1, -1);
     stock_out(&s, b + 1000, -1, -1);
 
     /* from startup, only one id ever arrives: nothing is substituted */
     gw_init(&s, 50);
-    for (uint32_t t = 0; t <= 200; t += 10) { op_accel(&s, b + t, 2272, true, t / 10); stock_out(&s, b + t, -1, -1); }
+    for (uint32_t t = 0; t <= 200; t += 10) { op_accel(&s, b + t, 2700, true, t / 10); stock_out(&s, b + t, -1, -1); }
     gw_init(&s, 50);
     for (uint32_t t = 0; t <= 200; t += 10) { op_brake(&s, b + t, 264, true, t / 10); stock_out(&s, b + t, -1, -1); }
 
     /* the partner turns invalid (bad checksum) while the other continues */
     gw_init(&s, 50);
-    op_accel(&s, b, 2272, true, 0); op_brake(&s, b, 264, true, 0);
+    op_accel(&s, b, 2700, true, 0); op_brake(&s, b, 264, true, 0);
     for (uint32_t t = 10; t <= 200; t += 10) {
         uint8_t bad[8];
         leaf_1c3_encode(bad, 264, true, true, (uint8_t)((t / 10) & 3));
         bad[7] ^= 0xFF;
         CHECK(!leaf_1c3_valid(bad));
         gw_on_op_frame(&s, b + t, LEAF_ID_BRAKE, bad);
-        op_accel(&s, b + t, 2272, true, t / 10);
-        stock_out(&s, b + t, t <= 50 ? 2272 : -1, t <= 50 ? 264 : -1);
+        op_accel(&s, b + t, 2700, true, t / 10);
+        stock_out(&s, b + t, t <= 50 ? 2700 : -1, t <= 50 ? 264 : -1);
     }
 
     /* the older half sets the age: 0x2B0 at b, 0x1C3 30 ms later */
     gw_init(&s, 50);
-    op_accel(&s, b, 2272, true, 0); op_brake(&s, b + 30, 264, true, 0);
-    stock_out(&s, b + 50, 2272, 264);
+    op_accel(&s, b, 2700, true, 0); op_brake(&s, b + 30, 264, true, 0);
+    stock_out(&s, b + 50, 2700, 264);
     stock_out(&s, b + 51, -1, -1);
 
     /* recovery after a gap needs both halves back */
-    op_accel(&s, b + 2000, 2272, true, 1);
+    op_accel(&s, b + 2000, 2700, true, 1);
     stock_out(&s, b + 2000, -1, -1);
     op_brake(&s, b + 2001, 264, true, 1);
-    stock_out(&s, b + 2001, 2272, 264);
+    stock_out(&s, b + 2001, 2700, 264);
 
     /* a complete disengage takes effect at once */
     op_accel(&s, b + 2010, LEAF_2B0_IDLE, false, 2); op_brake(&s, b + 2010, 0, false, 2);
@@ -286,7 +314,7 @@ static void op_frame_scenarios(uint32_t b) {
 
     /* other ids on openpilot's bus change nothing */
     gw_init(&s, 50);
-    op_accel(&s, b, 2272, true, 0); op_brake(&s, b, 0, false, 0);
+    op_accel(&s, b, 2700, true, 0); op_brake(&s, b, 0, false, 0);
     gw_on_op_frame(&s, b + 40, 0x5FFu, IDLE_2B0);
     stock_out(&s, b + 51, -1, -1);
 }

@@ -82,6 +82,41 @@ acceleration; openpilot's limit is T 2272):
 | 23–40 | 46 | 2211 |
 | 41+ | 71 | 2291 |
 
+## First engagement with longitudinal on
+
+Same day, a second comma with the zoompilot build
+([`openpilot/zoompilot`](../openpilot/zoompilot/README.md)), alpha longitudinal
+enabled. Parked first: panda in the Nissan mode with the longitudinal flag,
+rx checks valid, openpilot sending inactive `0x2B0` / `0x1C3` at 100 Hz, the
+heartbeat `INLINE` without `OP_ACTIVE`, Chassis CAN unchanged.
+
+Then one engagement of 16 s at about 32 km/h on an empty street, recorded at
+5 Hz (what openpilot sent, what came out of the gateway):
+
+- openpilot asked for T about 2396 (mild acceleration) throughout;
+- the car received stock's own request, T 2550–2575, in all but two samples:
+  stock ICC was driving;
+- in those two samples stock's request had dipped under the gateway's
+  "zero acceleration" line (T 2530), so the rule of the day sent openpilot's
+  value instead: 2537 → 2394 → 2536, and later 2547 → 2368, a jump of 150 to
+  180 counts in one frame;
+- 0.2 s after the second jump stock ICC went inactive and openpilot
+  disengaged with it. The driver had just pressed speed-up; there was no dash
+  warning and no openpilot event. Whether the jump caused it is not known;
+- no counter step was missed, and the heartbeat showed `OP_ACTIVE` throughout.
+
+The rule then was: stock wins if it is decelerating (above the zero line) and
+asks for more than openpilot. Stock holds a speed at about T 2560, on that
+line, so the winner flipped with noise. The rule now (`leaf_arb_command`):
+whichever asks for more slowing goes out, with no line. The larger of two
+smooth requests cannot jump, and replaying this engagement through it forwards
+every stock frame untouched. The cost is stated in the READMEs: openpilot can
+only add slowing. Letting openpilot accelerate while stock ICC is engaged is a
+separate experiment (does ICC tolerate a car that doesn't follow it?), with a
+rate-limited handover.
+
+Board 0012 was reflashed with the new rule. It has not been driven with it.
+
 ## What this shows, and what it doesn't
 
 Shown, on this board and this car: the supply path and rails, the relays
@@ -90,7 +125,8 @@ passing, all three transceivers, and forwarding that keeps every `0x2B0` and
 `0x1C3` frame in order at 100 Hz, including real ICC acceleration, braking
 and hold requests.
 
-Not shown: substitution (the gateway replacing a request with openpilot's);
+Not shown: sustained substitution (the gateway carrying openpilot's request
+for more than a frame), and anything with the new arbitration rule on a car;
 any fault path; the TPS3828 dropping the relays when the MCU stops; the
 0.4 ms coil pulses leaving the contacts still; termination measured on the
 split bus; anything on the other boards.

@@ -26,7 +26,6 @@
  * copy in b1_hi:b0. Higher T = more deceleration. Values from stock ZE1 logs. */
 #define LEAF_2B0_IDLE   2595  /* stock idle / inactive frame (dc 53 a2 .. 03)           */
 #define LEAF_2B0_BRAKE  3415  /* stock "friction brake engaged" marker (a8 27 d5 .. 09) */
-#define LEAF_2B0_ZERO   2530  /* ~0 m/s^2 (37-car fit, provisional)                     */
 
 /* ---- 0x1C3 friction brake ---- */
 uint8_t leaf_1c3_checksum(const uint8_t d[8]);      /* (0x01+0xC3+sum d[0..6]) & 0xFF */
@@ -64,7 +63,8 @@ leaf_mode_t leaf_mode(uint32_t now_ms, uint32_t last_op_ms, bool engaged, uint32
 /* ---- magnitude arbitration ---- */
 /* Brake pressure (0x1C3): higher = more braking. Stock always allowed to win. */
 int  leaf_arb_pressure(leaf_mode_t m, int op_press, bool op_active, int stock_press, bool stock_active);
-/* Accel (0x2B0): higher T = more deceleration. Stock decel stronger than op wins. */
-int  leaf_arb_command(leaf_mode_t m, int op_cmd, bool op_active, int stock_cmd, bool stock_active);
+/* Accel (0x2B0): higher T = more deceleration. Whichever asks for more slowing wins,
+ * so openpilot never out-accelerates the stock cruise control. */
+int  leaf_arb_command(leaf_mode_t m, int op_cmd, bool op_active, int stock_cmd);
 
 #endif
