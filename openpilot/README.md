@@ -38,9 +38,8 @@ only then acts on openpilot's frames. So readiness has its own two gates:
 - `carstate.py`: `accFaulted` while the heartbeat's `INLINE` is clear, so
   openpilot won't engage and disengages if it is lost.
 
-Only the mainline opendbc, sunnypilot and StarPilot patches have the readiness gates so far; the other fork
-patch sets (`retropilot/`, `flowpilot/`,
-`phr00t/`) still gate on the heartbeat's presence alone.
+Every patch set here has both readiness gates, with tests: mainline opendbc,
+`sunnypilot/`, `starpilot/`, `retropilot/`, `flowpilot/` and `phr00t/`.
 
 ## Follow check (0x180)
 
