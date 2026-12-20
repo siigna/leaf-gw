@@ -1,0 +1,901 @@
+diff --git a/opendbc/car/nissan/carcontroller.py b/opendbc/car/nissan/carcontroller.py
+index 20234a87..219c3280 100644
+--- a/opendbc/car/nissan/carcontroller.py
++++ b/opendbc/car/nissan/carcontroller.py
+@@ -10,6 +10,46 @@ from opendbc.car.common.filter_simple import FirstOrderFilter
+ from opendbc.sunnypilot.car.nissan.icbm import IntelligentCruiseButtonManagementInterface
+ 
+ VisualAlert = structs.CarControl.HUDControl.VisualAlert
++LongCtrlState = structs.CarControl.Actuators.LongControlState
++
++
++class FollowMonitor:
++  """One-sided check that the car follows what openpilot sent through leaf-gw.
++
++  Faults when the car is slowing LESS than openpilot asked -- T sent LAG ago minus the
++  T the car is acting on (0x180) above TOL -- for WINDOW seconds: the gateway isn't
++  relaying, or the car isn't obeying. Slowing MORE than asked is fine: that's stock
++  winning the arbitration. Latches until longitudinal goes inactive. Time-based, so it
++  holds at any controller rate. On 37 stock Leafs a perfect relay never trips it
++  (p99.9 residual 61, 0 of 127 segments)."""
++  LAG = 0.16     # s
++  TOL = 60       # T counts
++  WINDOW = 1.0   # s
++
++  def __init__(self):
++    self.hist = []          # (time, T sent)
++    self.bad_since = None
++    self.fault = False
++
++  def update(self, op_t, feedback, active, evaluate, now):
++    if not active or now is None:   # no clock -> can't check; never crash the controller
++      self.hist, self.bad_since, self.fault = [], None, False
++      return False
++    self.hist.append((now, op_t))
++    while len(self.hist) > 1 and self.hist[1][0] <= now - self.LAG:
++      self.hist.pop(0)
++    t0, lagged = self.hist[0]
++    if (not evaluate or feedback is None or t0 > now - self.LAG or
++        any(t == CarControllerParams.PROPILOT_BRAKE_RAW for _, t in self.hist)):
++      self.bad_since = None
++      return self.fault
++    if lagged - feedback > self.TOL:
++      self.bad_since = now if self.bad_since is None else self.bad_since
++      if now - self.bad_since >= self.WINDOW:
++        self.fault = True
++    else:
++      self.bad_since = None
++    return self.fault
+ 
+ 
+ class CarController(CarControllerBase, IntelligentCruiseButtonManagementInterface):
+@@ -23,6 +63,7 @@ class CarController(CarControllerBase, IntelligentCruiseButtonManagementInterfac
+     self.apply_angle_last = 0
+ 
+     self.packer = CANPacker(dbc_names[Bus.pt])
++    self.follow = FollowMonitor()
+ 
+   def update(self, CC, CC_SP, CS, now_nanos):
+     actuators = CC.actuators
+@@ -31,6 +72,36 @@ class CarController(CarControllerBase, IntelligentCruiseButtonManagementInterfac
+ 
+     can_sends = []
+ 
++    ### LONGITUDINAL ###
++    # openpilot emits the real Leaf ADAS frames (0x2B0 propulsion/regen, 0x1C3
++    # friction brake) on the leaf-gw control bus. It does NOT silence the stock
++    # ADAS ECU, so stock AEB stays live; the inline gateway re-emits these onto
++    # Chassis CAN and yields to a stronger stock request (magnitude arbitration).
++    if self.CP.openpilotLongitudinalControl and self.car_fingerprint in (CAR.NISSAN_LEAF, CAR.NISSAN_LEAF_IC):
++      accel = float(np.clip(actuators.accel, CarControllerParams.ACCEL_MIN, CarControllerParams.ACCEL_MAX))
++      stopping = actuators.longControlState == LongCtrlState.stopping
++      brake_mode = CC.longActive and (accel < CarControllerParams.PROPILOT_ACCEL_MIN or stopping)
++
++      if CC.longActive:
++        if brake_mode:
++          raw_accel = CarControllerParams.PROPILOT_BRAKE_RAW
++        else:
++          raw_accel = round(float(np.interp(accel, CarControllerParams.ACCEL_BP, CarControllerParams.T_BP)))
++      else:
++        raw_accel = CarControllerParams.PROPILOT_INACTIVE_RAW
++
++      brake_pressure = round(max(0.0, CarControllerParams.PROPILOT_ACCEL_MIN - accel) * CarControllerParams.BRAKE_GAIN) if brake_mode else 0
++      if stopping and CS.out.vEgo < self.CP.vEgoStopping:
++        brake_pressure = CarControllerParams.BRAKE_MAX
++      brake_pressure = int(np.clip(brake_pressure, 0, CarControllerParams.BRAKE_MAX))
++
++      can_sends.append(nissancan.create_accel_command(raw_accel, self.frame, CC.longActive))
++      CS.gw_follow_fault = self.follow.update(raw_accel, CS.leaf_feedback, CC.longActive,
++                                              CS.out.vEgo > 2.0 and not CS.out.gasPressed and not CS.out.brakePressed,
++                                              None if now_nanos is None else now_nanos * 1e-9)
++      can_sends.append(nissancan.create_brake_command(brake_pressure, self.frame,
++                                                      CC.longActive and brake_pressure > 0, brake_mode))
++
+     ### STEER ###
+     steer_hud_alert = 1 if hud_control.visualAlert in (VisualAlert.steerRequired, VisualAlert.ldw) else 0
+ 
+@@ -80,6 +151,8 @@ class CarController(CarControllerBase, IntelligentCruiseButtonManagementInterfac
+ 
+     new_actuators = actuators.as_builder()
+     new_actuators.steeringAngleDeg = self.apply_angle_last
++    if self.CP.openpilotLongitudinalControl:
++      new_actuators.accel = float(np.clip(actuators.accel, CarControllerParams.ACCEL_MIN, CarControllerParams.ACCEL_MAX))
+ 
+     self.frame += 1
+     return new_actuators, can_sends
+diff --git a/opendbc/car/nissan/carstate.py b/opendbc/car/nissan/carstate.py
+index e6d2c279..2b9e8cbf 100644
+--- a/opendbc/car/nissan/carstate.py
++++ b/opendbc/car/nissan/carstate.py
+@@ -25,6 +25,11 @@ class CarState(CarStateBase, CarStateExt):
+     self.shifter_values = can_define.dv["GEARBOX"]["GEAR_SHIFTER"]
+ 
+     self.distance_button = 0
++    # leaf-gw: T the car is acting on (from 0x180), and the controller's follow-check result
++    self.leaf_feedback = None
++    self.gw_follow_fault = False
++    self._feedback_ts = 0
++    self._feedback_age = 0
+ 
+   def update(self, can_parsers) -> tuple[structs.CarState, structs.CarStateSP]:
+     cp = can_parsers[Bus.pt]
+@@ -132,6 +137,16 @@ class CarState(CarStateBase, CarStateExt):
+       self.lkas_hud_msg = copy.copy(cp_adas.vl["PROPILOT_HUD"])
+       self.lkas_hud_info_msg = copy.copy(cp_adas.vl["PROPILOT_HUD_INFO_MSG"])
+ 
++    if self.CP.openpilotLongitudinalControl and self.CP.carFingerprint in (CAR.NISSAN_LEAF, CAR.NISSAN_LEAF_IC):
++      cp_fb = cp if self.CP.carFingerprint == CAR.NISSAN_LEAF else cp_cam
++      d = cp_fb.vl["PROPULSION_FEEDBACK"]["D"]
++      ts = cp_fb.ts_nanos["PROPULSION_FEEDBACK"]["D"]
++      self._feedback_age = 0 if ts != self._feedback_ts else self._feedback_age + 1
++      self._feedback_ts = ts
++      self.leaf_feedback = (2067.1 - d) / 0.796 if (ts and self._feedback_age <= 5) else None
++      # the gateway sends its heartbeat from power-on; only INLINE says it is bridging Chassis CAN
++      ret.accFaulted = self.gw_follow_fault or not cp_adas.vl["LEAF_GW_HEARTBEAT"]["INLINE"]
++
+     CarStateExt.update_ext(self, ret, ret_sp, can_parsers)
+ 
+     ret.buttonEvents = [
+diff --git a/opendbc/car/nissan/interface.py b/opendbc/car/nissan/interface.py
+index 6e096654..ddb2b89a 100644
+--- a/opendbc/car/nissan/interface.py
++++ b/opendbc/car/nissan/interface.py
+@@ -2,10 +2,17 @@ from opendbc.car import get_safety_config, structs
+ from opendbc.car.interfaces import CarInterfaceBase
+ from opendbc.car.nissan.carcontroller import CarController
+ from opendbc.car.nissan.carstate import CarState
+-from opendbc.car.nissan.values import CAR, NissanSafetyFlags
++from opendbc.car.nissan.nissancan import LEAF_FEEDBACK_ADDR, LEAF_GW_HEARTBEAT, LEAF_LONG_BUS
++from opendbc.car.nissan.values import CAR, CarControllerParams, NissanSafetyFlags
+ from opendbc.sunnypilot.car.nissan.values import NissanSafetyFlagsSP
+ 
+ class CarInterface(CarInterfaceBase):
++  @staticmethod
++  def get_pid_accel_limits(CP, CP_SP, current_speed, cruise_speed):
++    if CP.carFingerprint in (CAR.NISSAN_LEAF, CAR.NISSAN_LEAF_IC) and CP.openpilotLongitudinalControl:
++      return CarControllerParams.ACCEL_MIN, CarControllerParams.ACCEL_MAX
++    return CarInterfaceBase.get_pid_accel_limits(CP, CP_SP, current_speed, cruise_speed)
++
+   CarState = CarState
+   CarController = CarController
+ 
+@@ -25,6 +32,23 @@ class CarInterface(CarInterfaceBase):
+     ret.steerControlType = structs.CarParams.SteerControlType.angle
+     ret.radarUnavailable = True
+ 
++    # Longitudinal via the inline leaf-gw Chassis CAN gateway (github.com/siigna/leaf-gw).
++    # openpilot emits the real 0x2B0/0x1C3 on the gateway's control bus; the
++    # gateway keeps the stock ADAS ECU live and preserves AEB by magnitude
++    # arbitration. No ECU takeover in init() -- that is the whole point.
++    # Offered only when the gateway's heartbeat is on its bus: without the gateway
++    # the frames reach nothing and stock ProPILOT would really be driving.
++    # It also needs 0x180, which the controller uses to check the car follows what it sent.
++    ret.alphaLongitudinalAvailable = (candidate in (CAR.NISSAN_LEAF, CAR.NISSAN_LEAF_IC) and
++                                      LEAF_GW_HEARTBEAT in fingerprint[LEAF_LONG_BUS] and
++                                      LEAF_FEEDBACK_ADDR in fingerprint[0 if candidate == CAR.NISSAN_LEAF else 1])
++    ret.openpilotLongitudinalControl = alpha_long and ret.alphaLongitudinalAvailable
++    # pcmCruise stays True: stock ProPILOT ICC engagement (0x30f) gates openpilot and panda; openpilot supplies accel
++
++    if ret.openpilotLongitudinalControl:
++      ret.safetyConfigs[0].safetyParam |= NissanSafetyFlags.LONG_CONTROL.value
++      ret.stopAccel = -2.0
++
+     if candidate == CAR.NISSAN_ALTIMA:
+       # Altima has EPS on C-CAN unlike the others that have it on V-CAN
+       ret.safetyConfigs[0].safetyParam |= NissanSafetyFlags.ALT_EPS_BUS.value
+@@ -37,6 +61,7 @@ class CarInterface(CarInterfaceBase):
+     if candidate in (CAR.NISSAN_LEAF, CAR.NISSAN_LEAF_IC):
+       ret.safetyParam |= NissanSafetyFlagsSP.LEAF
+ 
+-    ret.intelligentCruiseButtonManagementAvailable = candidate != CAR.NISSAN_ALTIMA
++    # ICBM spoofs cruise buttons; never alongside openpilot longitudinal
++    ret.intelligentCruiseButtonManagementAvailable = candidate != CAR.NISSAN_ALTIMA and not stock_cp.openpilotLongitudinalControl
+ 
+     return ret
+diff --git a/opendbc/car/nissan/nissancan.py b/opendbc/car/nissan/nissancan.py
+index 24a49e02..e645a73c 100644
+--- a/opendbc/car/nissan/nissancan.py
++++ b/opendbc/car/nissan/nissancan.py
+@@ -1,6 +1,17 @@
++from opendbc.car import CanData
+ from opendbc.car.crc import CRC8J1850, mk_crc8_fun
+ from opendbc.car.nissan.values import CAR
+ 
++# Bus the leaf-gw gateway taps to read these frames (V-CAN; the comma already
++# drives it for steering). Which V-CAN segment / panda bus is a bench check.
++LEAF_LONG_BUS = 2
++# The gateway's 50 Hz heartbeat on LEAF_LONG_BUS: longitudinal is offered only when
++# the fingerprint saw it, and panda drops control if it stops.
++LEAF_GW_HEARTBEAT = 0x5FF
++# 0x180 follows T ~160 ms later; the controller checks the car is doing what it sent.
++# Panda bus 0 on the Nissan A harness, bus 1 on the IC harness.
++LEAF_FEEDBACK_ADDR = 0x180
++
+ # TODO: add this checksum to the CANPacker
+ nissan_checksum = mk_crc8_fun(CRC8J1850, init_crc=0x00, xor_out=0xFF)
+ 
+@@ -152,3 +163,35 @@ def create_lkas_hud_info_msg(packer, lkas_hud_info_msg, steer_hud_alert):
+     values["HANDS_ON_WHEEL_WARNING"] = 1
+ 
+   return packer.make_can_msg("PROPILOT_HUD_INFO_MSG", 0, values)
++
++
++def create_accel_command(command, frame, active):
++  """Leaf ADAS propulsion/regen request (0x2B0). command = T, higher = more decel.
++  leaf-gw re-stamps the counter and stock state byte and re-emits it on Chassis CAN."""
++  t = int(min(max(int(command), 0), 4095))
++  inverse = (~t) & 0xFFF
++  aux = 2 if t == 3415 else 0   # stock pairs the friction-brake marker with aux 2
++  dat = bytes([
++    inverse & 0xFF,
++    (((inverse >> 8) & 0xF) << 4) | (t & 0xF),
++    (t >> 4) & 0xFF,
++    0xAC,
++    0x5B if active else 0x1B,
++    0x00,
++    ((frame & 0xF) << 4) | 0xE,
++    (aux << 2) | ((~aux) & 0x3),
++  ])
++  return CanData(0x2B0, dat, LEAF_LONG_BUS)
++
++
++def create_brake_command(pressure, frame, active, brake_mode):
++  """Leaf ADAS friction-brake request (0x1C3), pressure in 0.5-count units."""
++  pressure = int(pressure)
++  dat = bytearray(8)
++  dat[0] = (pressure >> 4) & 0x3F
++  dat[1] = (pressure & 0xF) << 4
++  dat[4] = 0x64
++  dat[5] = (0x80 if active else 0) | (0x04 if brake_mode else 0) | (frame & 0x3)
++  dat[6] = 0xFF
++  dat[7] = (0x01 + 0xC3 + sum(dat[:7])) & 0xFF
++  return CanData(0x1C3, bytes(dat), LEAF_LONG_BUS)
+diff --git a/opendbc/car/nissan/values.py b/opendbc/car/nissan/values.py
+index 485655b7..965eb61f 100644
+--- a/opendbc/car/nissan/values.py
++++ b/opendbc/car/nissan/values.py
+@@ -23,12 +23,27 @@ class CarControllerParams:
+   LKAS_MAX_TORQUE = 1               # A value of 1 is easy to overpower
+   STEER_THRESHOLD = 1.0
+ 
++  # Leaf ProPILOT longitudinal via leaf-gw. Friction braking (0x1C3) blends in below
++  # PROPILOT_ACCEL_MIN with StarPilot's (unverified) pressure gain.
++  # 0x2B0 T: higher = more deceleration. accel -> T is the median of 37 stock Leafs'
++  # ICC logs (commaCarSegments, accel from wheel speed); PROVISIONAL until bench-tested.
++  ACCEL_MIN = -3.5
++  ACCEL_BP = [-0.78, -0.45, -0.11, -0.04, 0.0, 0.05, 0.09, 0.59, 0.79]
++  T_BP = [2784, 2720, 2656, 2592, 2528, 2464, 2400, 2336, 2272]
++  PROPILOT_ACCEL_MIN = ACCEL_BP[0]   # below this, friction brake
++  ACCEL_MAX = PROPILOT_ACCEL_MAX = ACCEL_BP[-1]
++  PROPILOT_INACTIVE_RAW = 2595  # stock idle frame
++  PROPILOT_BRAKE_RAW = 3415     # stock friction-brake marker
++  BRAKE_MAX = 659
++  BRAKE_GAIN = 264.0
++
+   def __init__(self, CP):
+     pass
+ 
+ 
+ class NissanSafetyFlags(IntFlag):
+   ALT_EPS_BUS = 1
++  LONG_CONTROL = 2
+ 
+ 
+ class Footnote(Enum):
+diff --git a/opendbc/dbc/generator/nissan/nissan_leaf_2018.dbc b/opendbc/dbc/generator/nissan/nissan_leaf_2018.dbc
+index 3376c378..c1d65b9d 100644
+--- a/opendbc/dbc/generator/nissan/nissan_leaf_2018.dbc
++++ b/opendbc/dbc/generator/nissan/nissan_leaf_2018.dbc
+@@ -59,4 +59,18 @@ BO_ 1549 DOORS_LIGHTS: 8 XXX
+  SG_ DOOR_OPEN_RL : 5|1@0+ (1,0) [0|1] "" XXX
+  SG_ DOOR_OPEN_RR : 6|1@0+ (1,0) [0|1] "" XXX
+ 
++BO_ 384 PROPULSION_FEEDBACK: 8 XXX
++ SG_ D : 23|12@0- (1,0) [-2048|2047] "" XXX
++
++BO_ 1535 LEAF_GW_HEARTBEAT: 8 XXX
++ SG_ MAGIC : 7|24@0+ (1,0) [0|16777215] "" XXX
++ SG_ VERSION : 31|8@0+ (1,0) [0|255] "" XXX
++ SG_ INLINE : 32|1@0+ (1,0) [0|1] "" XXX
++ SG_ OP_ACTIVE : 33|1@0+ (1,0) [0|1] "" XXX
++ SG_ COUNTER : 43|4@0+ (1,0) [0|15] "" XXX
++ SG_ CHECKSUM : 63|8@0+ (1,0) [0|255] "" XXX
++
++CM_ BO_ 384 "Follows the 0x2B0 propulsion request ~160 ms later: D ~= -0.796 * T + 2067 (SHIOKAZE, checked on 37 cars). Response or reflection of the request is unknown";
++CM_ BO_ 1535 "leaf-gw gateway heartbeat (github.com/siigna/leaf-gw), 50 Hz on the gateway's V-CAN bus: 'LGW' version status counter 0 checksum, checksum = (0xFF + sum bytes 0..6) & 0xFF";
++
+ VAL_ 1057 GEAR_SHIFTER 7 "B" 4 "D" 3 "N" 2 "R" 1 "P" ;
+diff --git a/opendbc/safety/declarations.h b/opendbc/safety/declarations.h
+index 3a2f110c..0c8cfbf5 100644
+--- a/opendbc/safety/declarations.h
++++ b/opendbc/safety/declarations.h
+@@ -504,6 +504,8 @@ typedef struct {
+   bool hyundai_canfd_lka_steer_msg_alt;
+ 
+   bool nissan_alt_eps;
++  bool nissan_leaf_long;
++  bool nissan_gw_inline;
+ 
+   bool subaru_gen2;
+   bool subaru_pg_reversed_driver_torque;
+diff --git a/opendbc/safety/modes/nissan.h b/opendbc/safety/modes/nissan.h
+index 3675d64a..1bdc4c64 100644
+--- a/opendbc/safety/modes/nissan.h
++++ b/opendbc/safety/modes/nissan.h
+@@ -19,7 +19,6 @@
+ #define NISSAN_PRO_PILOT_RX_CHECKS(alt_eps_bus)                                                                                                      \
+   {.msg = {{0x1B6, alt_eps_bus, 8, 10U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},  \
+ 
+-
+ static const AngleSteeringLimits NISSAN_STEERING_LIMITS = {
+   .max_angle = 60000,  // 600 deg, reasonable limit
+   .angle_deg_to_can = 100.0f,
+@@ -33,6 +32,22 @@ static const AngleSteeringLimits NISSAN_STEERING_LIMITS = {
+   },
+ };
+ 
++#define NISSAN_GW_BUS 2
++
++// leaf-gw heartbeat (0x5FF): 'L' 'G' 'W' version status counter 0 checksum, with
++// checksum = (0xFF + sum of bytes 0..6) & 0xFF. Status bit 0 is INLINE: the
++// gateway is bridging Chassis CAN and will act on our commands. A gateway that
++// is still waiting (its relay closed) sends the heartbeat too, with INLINE clear
++static bool nissan_gw_heartbeat_inline(const CANPacket_t *msg) {
++  uint8_t sum = 0xFFU;
++  for (int i = 0; i < 7; i++) {
++    sum += msg->data[i];
++  }
++  bool valid = (msg->data[0] == (uint8_t)'L') && (msg->data[1] == (uint8_t)'G') && (msg->data[2] == (uint8_t)'W') &&
++               (msg->data[7] == sum);
++  return valid && GET_BIT(msg, 32U);
++}
++
+ // Nissan's angle signal is inverted around 1310 degrees
+ static int nissan_flip_angle(uint32_t angle) {
+   const float flipped = (1310.0f * NISSAN_STEERING_LIMITS.angle_deg_to_can) - (float)angle;
+@@ -90,9 +105,32 @@ static void nissan_rx_hook(const CANPacket_t *msg) {
+   if (msg_matches(msg, 0x1B6U, safety_setup.nissan_alt_eps ? 2U : 1U)) {
+     safety.acc_main_on = GET_BIT(msg, 36U);
+   }
++
++  // leaf-gw longitudinal: no controls until the gateway reports INLINE, and none
++  // once it stops reporting it (the heartbeat going silent is the rx check's job)
++  if (safety_setup.nissan_leaf_long) {
++    if (msg_matches(msg, 0x5ffU, NISSAN_GW_BUS)) {
++      safety_setup.nissan_gw_inline = nissan_gw_heartbeat_inline(msg);
++    }
++    if (!safety_setup.nissan_gw_inline) {
++      exit_controls();
++    }
++  }
+ }
+ 
++// leaf-gw longitudinal: openpilot sends the real 0x2B0 (propulsion/regen) and
++// 0x1C3 (friction brake) on the gateway's control bus (V-CAN). Bound them with
++// the shared longitudinal helpers; the gateway re-emits onto Chassis CAN and keeps
++// stock AEB by magnitude arbitration.
+ static bool nissan_tx_hook(const CANPacket_t *msg) {
++  const LongitudinalLimits NISSAN_LONG_LIMITS = {
++    // 0x2B0 T is a decel-up scale: "gas" here is just the bounded command range
++    .max_gas = 3415,       // PROPILOT_BRAKE_RAW (stock friction-brake marker, most decel)
++    .min_gas = 2272,       // most acceleration openpilot may request (~+0.8 m/s^2)
++    .inactive_gas = 2595,  // PROPILOT_INACTIVE_RAW (stock idle frame)
++    .max_brake = 659,      // 0x1C3 pressure ceiling (0.5-count units)
++  };
++
+   bool tx = true;
+   bool violation = false;
+ 
+@@ -114,6 +152,23 @@ static bool nissan_tx_hook(const CANPacket_t *msg) {
+     }
+   }
+ 
++  // leaf-gw propulsion/regen request (0x2B0); only in the TX list with the LONG flag
++  if (msg->addr == 0x2b0U) {
++    // T = data[2] << 4 | data[1] low nibble (inverted copy in data[1] high nibble + data[0])
++    int command = (msg->data[2] << 4) | (msg->data[1] & 0x0FU);
++    if (longitudinal_gas_checks(command, NISSAN_LONG_LIMITS)) {
++      violation = true;
++    }
++  }
++
++  // leaf-gw friction-brake request (0x1C3)
++  if (msg->addr == 0x1c3U) {
++    int pressure = ((msg->data[0] & 0x3FU) << 4) | (msg->data[1] >> 4);
++    if (longitudinal_brake_checks(pressure, NISSAN_LONG_LIMITS)) {
++      violation = true;
++    }
++  }
++
+   if (violation) {
+     tx = false;
+   }
+@@ -129,6 +184,16 @@ static safety_config nissan_init(uint16_t param) {
+     {0x239, 2, 8, .check_relay = true}    // CRUISE_THROTTLE (Leaf)
+   };
+ 
++  // Leaf longitudinal adds the real 0x2B0/0x1C3 on the leaf-gw control bus.
++  static const CanMsg NISSAN_TX_MSGS_LEAF_LONG[] = {
++    {0x169, 0, 8, .check_relay = true},   // LKAS
++    {0x2b1, 0, 8, .check_relay = true},   // PROPILOT_HUD
++    {0x4cc, 0, 8, .check_relay = true},   // PROPILOT_HUD_INFO_MSG
++    {0x239, 2, 8, .check_relay = true},   // CRUISE_THROTTLE (Leaf)
++    {0x2b0, NISSAN_GW_BUS, 8, .check_relay = false},  // ADAS propulsion/regen
++    {0x1c3, NISSAN_GW_BUS, 8, .check_relay = false},  // ADAS friction brake
++  };
++
+   static const CanMsg NISSAN_TX_MSGS_XTRAIL[] = {
+     {0x169, 0, 8, .check_relay = true},   // LKAS
+     {0x2b1, 0, 8, .check_relay = true},   // PROPILOT_HUD
+@@ -158,16 +223,30 @@ static safety_config nissan_init(uint16_t param) {
+     NISSAN_COMMON_RX_CHECKS
+   };
+ 
++  // Leaf longitudinal also requires the leaf-gw heartbeat (0x5FF, 50 Hz) on the
++  // gateway bus: no gateway installed or alive -> rx checks fail -> no control.
++  static RxCheck nissan_leaf_long_rx_checks[] = {
++    NISSAN_COMMON_RX_CHECKS
++    {.msg = {{0x5ff, NISSAN_GW_BUS, 8, 50U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},  // LEAF_GW_HEARTBEAT
++  };
++
+   // EPS Location. false = V-CAN, true = C-CAN
+   const uint16_t NISSAN_PARAM_ALT_EPS_BUS = 1;
++  const uint16_t NISSAN_PARAM_LEAF_LONG = 2;
+ 
+   const uint16_t NISSAN_PARAM_SP_LEAF = 1;
+ 
+   safety_setup.nissan_alt_eps = GET_FLAG(param, NISSAN_PARAM_ALT_EPS_BUS);
+   const bool nissan_leaf = GET_FLAG(safety_setup.current_safety_param_sp, NISSAN_PARAM_SP_LEAF);
++  const bool nissan_leaf_long = nissan_leaf && GET_FLAG(param, NISSAN_PARAM_LEAF_LONG);
++  safety_setup.nissan_leaf_long = nissan_leaf_long;
++  safety_setup.nissan_gw_inline = false;
+ 
+   safety_config ret;
+-  if (nissan_leaf) {
++  if (nissan_leaf_long) {
++    SET_TX_MSGS(NISSAN_TX_MSGS_LEAF_LONG, ret);
++    SET_RX_CHECKS(nissan_leaf_long_rx_checks, ret);
++  } else if (nissan_leaf) {
+     SET_TX_MSGS(NISSAN_TX_MSGS_LEAF, ret);
+     SET_RX_CHECKS(nissan_leaf_rx_checks, ret);
+   } else if (safety_setup.nissan_alt_eps) {
+diff --git a/opendbc/safety/tests/common.py b/opendbc/safety/tests/common.py
+index 04bb5751..bf7d502b 100644
+--- a/opendbc/safety/tests/common.py
++++ b/opendbc/safety/tests/common.py
+@@ -1195,7 +1195,7 @@ class SafetyTest(SafetyTestBase):
+         msg = make_msg(bus, addr)
+         self.safety.set_controls_allowed(1)
+         # TODO: this should be blocked
+-        if current_test in ["TestNissanSafety", "TestNissanSafetyAltEpsBus", "TestNissanLeafSafety"] and [addr, bus] in self.TX_MSGS:
++        if current_test in ["TestNissanSafety", "TestNissanSafetyAltEpsBus", "TestNissanLeafSafety", "TestNissanLeafLongSafety"] and [addr, bus] in self.TX_MSGS:
+           continue
+         self.assertFalse(self._tx(msg), f"transmit of {addr=:#x} {bus=} from {test_name} during {current_test} was allowed")
+ 
+diff --git a/opendbc/safety/tests/test_nissan.py b/opendbc/safety/tests/test_nissan.py
+index 6593d46e..a8201585 100755
+--- a/opendbc/safety/tests/test_nissan.py
++++ b/opendbc/safety/tests/test_nissan.py
+@@ -6,7 +6,7 @@ from opendbc.sunnypilot.car.nissan.values import NissanSafetyFlagsSP
+ from opendbc.car.structs import CarParams
+ import opendbc.safety.tests.common as common
+ from opendbc.safety.tests.libsafety import libsafety_py
+-from opendbc.safety.tests.common import CANPackerSafety
++from opendbc.safety.tests.common import CANPackerSafety, make_msg
+ class TestNissanSafety(common.CarSafetyTest, common.AngleSteeringSafetyTest):
+ 
+   DBC = "nissan_x_trail_2017_generated"
+@@ -147,5 +147,160 @@ class TestNissanLeafSafety(TestNissanSafety):
+         args = {} if btn is None else {btn: 1}
+         tx = self._tx(self._acc_button_cmd(**args))
+         self.assertEqual(tx, should_tx)
++
++class TestNissanLeafLongSafety(TestNissanLeafSafety):
++  """Leaf longitudinal via the leaf-gw gateway. openpilot TXes the real
++  0x2B0 / 0x1C3 on the control bus (V-CAN); panda bounds them with the shared
++  longitudinal helpers and gates on controls_allowed + gas-not-pressed."""
++
++  TX_MSGS = [[0x169, 0], [0x2b1, 0], [0x4cc, 0], [0x239, 2], [0x2b0, 2], [0x1c3, 2]]
++
++  # mirrors CarControllerParams / modes/nissan.h NISSAN_LONG_LIMITS
++  GW_BUS = 2
++  MAX_GAS = 3415
++  MIN_GAS = 2272
++  INACTIVE_GAS = 2595
++  MAX_BRAKE = 659
++
++  def setUp(self):
++    self.packer = CANPackerSafety("nissan_leaf_2018_generated")
++    self.safety = libsafety_py.libsafety
++    self.safety.set_current_safety_param_sp(NissanSafetyFlagsSP.LEAF)
++    self.safety.set_safety_hooks(CarParams.SafetyModel.nissan, NissanSafetyFlags.LONG_CONTROL)
++    self.safety.init_tests()
++    self._rx(self._heartbeat_msg())  # an inline gateway: without it nothing is allowed
++
++  def _accel_msg(self, command, active=True):
++    t = int(command)
++    inverse = (~t) & 0xFFF
++    dat = bytes([
++      inverse & 0xFF,
++      (((inverse >> 8) & 0xF) << 4) | (t & 0xF),
++      (t >> 4) & 0xFF,
++      0xAC, 0x5B if active else 0x1B, 0x00, 0x0E, 0x03,
++    ])
++    return make_msg(self.GW_BUS, 0x2b0, 8, dat)
++
++  def _brake_msg(self, pressure, active=True, brake_mode=False):
++    pressure = int(pressure)
++    dat = bytearray(8)
++    dat[0] = (pressure >> 4) & 0x3F
++    dat[1] = (pressure & 0xF) << 4
++    dat[4] = 0x64
++    dat[5] = (0x80 if active else 0) | (0x04 if brake_mode else 0)
++    dat[6] = 0xFF
++    dat[7] = (0x01 + 0xC3 + sum(dat[:7])) & 0xFF
++    return make_msg(self.GW_BUS, 0x1c3, 8, bytes(dat))
++
++  def test_leaf_gas_limits(self):
++    self.safety.set_controls_allowed(True)
++    for cmd in range(0, 4096, 32):
++      should_tx = self.MIN_GAS <= cmd <= self.MAX_GAS
++      self.assertEqual(should_tx, self._tx(self._accel_msg(cmd)), msg=f"gas={cmd}")
++
++  def test_leaf_brake_limits(self):
++    self.safety.set_controls_allowed(True)
++    for p in range(0, 1024, 16):
++      should_tx = p <= self.MAX_BRAKE
++      self.assertEqual(should_tx, self._tx(self._brake_msg(p, active=p > 0, brake_mode=p > 0)), msg=f"brake={p}")
++
++  def test_leaf_disengaged_requires_inactive(self):
++    self.safety.set_controls_allowed(False)
++    # only the inactive no-op may go out
++    self.assertTrue(self._tx(self._accel_msg(self.INACTIVE_GAS, active=False)))
++    self.assertTrue(self._tx(self._brake_msg(0, active=False)))
++    self.assertFalse(self._tx(self._accel_msg(2400)))
++    self.assertFalse(self._tx(self._accel_msg(self.MIN_GAS)))
++    self.assertFalse(self._tx(self._brake_msg(200)))
++
++  def test_leaf_gas_pressed_blocks(self):
++    # driver on the accelerator -> longitudinal not allowed even if engaged
++    self.safety.set_controls_allowed(True)
++    self.safety.set_gas_pressed_prev(True)
++    self.assertFalse(self._tx(self._accel_msg(2400)))
++    self.assertTrue(self._tx(self._accel_msg(self.INACTIVE_GAS, active=False)))
++
++  def _heartbeat_msg(self, counter=0, status=0x01):
++    dat = bytearray(b"LGW\x01") + bytes([status, counter & 0xF, 0])
++    return make_msg(self.GW_BUS, 0x5ff, 8, bytes(dat) + bytes([(0xFF + sum(dat)) & 0xFF]))
++
++  def test_leaf_gateway_must_be_inline(self):
++    # a waiting gateway (status 00) sends the heartbeat too: no controls until INLINE
++    self._hooks(NissanSafetyFlagsSP.LEAF, NissanSafetyFlags.LONG_CONTROL)
++    for _ in range(3):
++      self.safety.set_controls_allowed(True)
++      self._rx(self._heartbeat_msg(status=0x00))
++      self.assertFalse(self.safety.get_controls_allowed())
++    # ... and engaging cruise while it waits allows nothing
++    self._rx(self._pcm_status_msg(False))
++    self._rx(self._pcm_status_msg(True))
++    self.assertFalse(self.safety.get_controls_allowed())
++    self.assertFalse(self._tx(self._accel_msg(2400)))
++
++    # inline: cruise engaging now allows controls
++    self._rx(self._heartbeat_msg(status=0x01))
++    self._rx(self._pcm_status_msg(False))
++    self._rx(self._pcm_status_msg(True))
++    self.assertTrue(self.safety.get_controls_allowed())
++    self.assertTrue(self._tx(self._accel_msg(2400)))
++
++    # OP_ACTIVE (bit 1) alone is not INLINE; neither is a frame with a bad checksum
++    for msg in (self._heartbeat_msg(status=0x02), make_msg(self.GW_BUS, 0x5ff, 8, b"LGW\x01\x01\x00\x00\x00")):
++      self._rx(self._heartbeat_msg(status=0x01))
++      self.safety.set_controls_allowed(True)
++      self._rx(msg)
++      self.assertFalse(self.safety.get_controls_allowed())
++
++    # readiness lost: the next frame of anything drops controls
++    self._rx(self._heartbeat_msg(status=0x01))
++    self.safety.set_controls_allowed(True)
++    self._rx(self._heartbeat_msg(status=0x00))
++    self.assertFalse(self.safety.get_controls_allowed())
++    self.assertFalse(self._tx(self._accel_msg(2400)))
++
++  def test_leaf_stock_frames(self):
++    # golden stock ZE1 frames decode to the limits: idle == inactive, brake marker == min
++    self.safety.set_controls_allowed(False)
++    self.assertTrue(self._tx(make_msg(self.GW_BUS, 0x2b0, 8, bytes.fromhex("dc53a2ac1b000e03"))))
++    self.safety.set_controls_allowed(True)
++    self.assertTrue(self._tx(make_msg(self.GW_BUS, 0x2b0, 8, bytes.fromhex("a827d5ac5b000e09"))))
++
++  def test_rx_checks_unused_msgs(self):
++    self._hooks(NissanSafetyFlagsSP.LEAF, NissanSafetyFlags.LONG_CONTROL)  # as setUp left it, before the heartbeat
++    super().test_rx_checks_unused_msgs()
++
++  def _rx_seen(self):
++    return [self.safety.safety_a.state.rx_status[i].msg_seen for i in range(self.safety.get_rx_checks_len())]
++
++  def _hooks(self, param_sp, param):
++    self.safety.set_current_safety_param_sp(param_sp)
++    self.safety.set_safety_hooks(CarParams.SafetyModel.nissan, param)
++
++  def test_leaf_gateway_heartbeat_required(self):
++    # long mode monitors the heartbeat as an rx check: if it stops, panda's rx checks
++    # go invalid and controls_allowed drops, so no gateway -> no longitudinal
++    self._hooks(NissanSafetyFlagsSP.LEAF, NissanSafetyFlags.LONG_CONTROL)
++    before = self._rx_seen()
++    self.assertTrue(self._rx(self._heartbeat_msg()))
++    self.assertEqual(sum(self._rx_seen()) - sum(before), 1)
++    # ... only on the gateway bus
++    self._hooks(NissanSafetyFlagsSP.LEAF, NissanSafetyFlags.LONG_CONTROL)
++    self._rx(make_msg(0, 0x5ff, 8, bytes(8)))
++    self.assertEqual(sum(self._rx_seen()), 0)
++    # ... and not at all without the LONG flag (lateral-only Leafs need no gateway)
++    self._hooks(NissanSafetyFlagsSP.LEAF, 0)
++    self._rx(self._heartbeat_msg())
++    self.assertEqual(sum(self._rx_seen()), 0)
++
++  def test_long_flag_needs_leaf(self):
++    # LONG_CONTROL without the sunnypilot LEAF flag must not open 0x2B0/0x1C3
++    self.safety.set_current_safety_param_sp(NissanSafetyFlagsSP.DEFAULT)
++    self.safety.set_safety_hooks(CarParams.SafetyModel.nissan, NissanSafetyFlags.LONG_CONTROL)
++    self.safety.init_tests()
++    self.safety.set_controls_allowed(True)
++    self.assertFalse(self._tx(self._accel_msg(self.INACTIVE_GAS, active=False)))
++    self.assertFalse(self._tx(self._brake_msg(0, active=False)))
++
++
+ if __name__ == "__main__":
+   unittest.main()
+diff --git a/opendbc/sunnypilot/car/nissan/icbm.py b/opendbc/sunnypilot/car/nissan/icbm.py
+index d70ffab4..180da5a5 100644
+--- a/opendbc/sunnypilot/car/nissan/icbm.py
++++ b/opendbc/sunnypilot/car/nissan/icbm.py
+@@ -46,6 +46,8 @@ class IntelligentCruiseButtonManagementInterface(IntelligentCruiseButtonManageme
+     self.ICBM = CC_SP.intelligentCruiseButtonManagement
+     self.frame = frame
+     self.last_button_frame = last_button_frame
++    # openpilot longitudinal owns speed; never spoof set/res then (ICBM is also unavailable)
++    send_req = SendButtonState.none if self.CP.openpilotLongitudinalControl else self.ICBM.sendButton
+ 
+     buttons = {b: CS.cruise_throttle_msg[b] for b in REPLAY_BUTTONS}
+     pressed = [b for b in REPLAY_BUTTONS if buttons[b] and not self.prev_buttons[b]]
+@@ -59,7 +61,7 @@ class IntelligentCruiseButtonManagementInterface(IntelligentCruiseButtonManageme
+         send_button = "CANCEL_BUTTON"
+ 
+     else:
+-      if self.button_send_state == ButtonSendState.IDLE and (self.queued_buttons or self.ICBM.sendButton != SendButtonState.none):
++      if self.button_send_state == ButtonSendState.IDLE and (self.queued_buttons or send_req != SendButtonState.none):
+         self.button_send_state = ButtonSendState.RELEASE
+ 
+       if self.button_send_state != ButtonSendState.IDLE:
+@@ -69,8 +71,8 @@ class IntelligentCruiseButtonManagementInterface(IntelligentCruiseButtonManageme
+       if self.button_send_state == ButtonSendState.RELEASE:
+         send_button = "NO_BUTTON_PRESSED"
+         if (self.frame - self.last_button_frame) * DT_CTRL >= 0.06:
+-          if not self.queued_buttons and self.ICBM.sendButton != SendButtonState.none:
+-            self.queued_buttons.append(BUTTONS[self.ICBM.sendButton])
++          if not self.queued_buttons and send_req != SendButtonState.none:
++            self.queued_buttons.append(BUTTONS[send_req])
+           if self.queued_buttons:
+             self.button_send_state = ButtonSendState.PRESS
+             self.last_button_frame = self.frame
+diff --git a/opendbc/sunnypilot/car/nissan/test_nissan.py b/opendbc/sunnypilot/car/nissan/test_nissan.py
+new file mode 100644
+index 00000000..78f05e9b
+--- /dev/null
++++ b/opendbc/sunnypilot/car/nissan/test_nissan.py
+@@ -0,0 +1,214 @@
++"""
++Copyright (c) 2021-, Haibin Wen, sunnypilot, and a number of other contributors.
++
++This file is part of sunnypilot and is licensed under the MIT License.
++See the LICENSE.md file in the root directory for more details.
++"""
++import unittest
++
++from opendbc.testing import parameterized
++
++from opendbc.can import CANPacker, CANParser
++
++from opendbc.car import CanData, DT_CTRL, gen_empty_fingerprint, structs
++from opendbc.car.car_helpers import interfaces
++from opendbc.car.nissan.carcontroller import FollowMonitor
++from opendbc.car.nissan.nissancan import LEAF_FEEDBACK_ADDR, LEAF_GW_HEARTBEAT, LEAF_LONG_BUS, create_accel_command
++from opendbc.car.nissan.values import CAR, CarControllerParams, NissanSafetyFlags
++from opendbc.sunnypilot.car.nissan.values import NissanSafetyFlagsSP
++
++SendButtonState = structs.IntelligentCruiseButtonManagement.SendButtonState
++LEAFS = (CAR.NISSAN_LEAF, CAR.NISSAN_LEAF_IC)
++
++
++def feedback_bus(car_name):
++  # 0x180 is on panda bus 0 with the Nissan A harness (Leaf), bus 1 with the IC harness
++  return 0 if car_name == CAR.NISSAN_LEAF else 1
++
++
++def get_interface(car_name, alpha_long, heartbeat_bus=LEAF_LONG_BUS, fb_bus="auto"):
++  fingerprint = gen_empty_fingerprint()
++  if heartbeat_bus is not None:
++    fingerprint[heartbeat_bus][LEAF_GW_HEARTBEAT] = 8
++  fb_bus = feedback_bus(car_name) if fb_bus == "auto" else fb_bus
++  if fb_bus is not None:
++    fingerprint[fb_bus][LEAF_FEEDBACK_ADDR] = 8
++  CarInterface = interfaces[car_name]
++  CP = CarInterface.get_params(car_name, fingerprint, [], alpha_long, False, False)
++  CP_SP = CarInterface.get_params_sp(CP, car_name, fingerprint, [], alpha_long, False, False)
++  return CarInterface(CP, CP_SP)
++
++
++def run(CI, CC, CC_SP, frames, cruise_enabled=True):
++  CC = CC.as_reader()
++  sends = []
++  for i in range(frames):
++    CI.update([])
++    CI.CS.out.cruiseState.enabled = cruise_enabled
++    _, can = CI.apply(CC, CC_SP, int(i * 1e7))
++    sends += can
++  return sends
++
++
++class TestNissanLeafLongitudinal(unittest.TestCase):
++
++  @parameterized("car_name, alpha_long", [(c, a) for c in CAR for a in (True, False)])
++  def test_params(self, car_name, alpha_long):
++    CI = get_interface(car_name, alpha_long)
++    CP, CP_SP = CI.CP, CI.CP_SP
++    is_leaf = car_name in LEAFS
++    long = is_leaf and alpha_long
++
++    self.assertEqual(CP.alphaLongitudinalAvailable, is_leaf)
++    self.assertEqual(CP.openpilotLongitudinalControl, long)
++    # stock ICC engagement gates openpilot longitudinal too
++    self.assertTrue(CP.pcmCruise)
++    self.assertFalse(CP.autoResumeSng)
++    self.assertEqual(bool(CP.safetyConfigs[0].safetyParam & NissanSafetyFlags.LONG_CONTROL), long)
++    self.assertEqual(bool(CP_SP.safetyParam & NissanSafetyFlagsSP.LEAF), is_leaf)
++    # ICBM spoofs cruise buttons: off with openpilot longitudinal, unchanged otherwise
++    self.assertEqual(CP_SP.intelligentCruiseButtonManagementAvailable, car_name != CAR.NISSAN_ALTIMA and not long)
++
++  @parameterized("car_name, heartbeat_bus", [(c, b) for c in LEAFS for b in (None, 0, 1)])
++  def test_long_needs_gateway_heartbeat(self, car_name, heartbeat_bus):
++    # heartbeat absent, or on the wrong bus: no longitudinal, no LONG flag, ICBM stays available
++    CI = get_interface(car_name, True, heartbeat_bus)
++    self.assertFalse(CI.CP.alphaLongitudinalAvailable)
++    self.assertFalse(CI.CP.openpilotLongitudinalControl)
++    self.assertFalse(CI.CP.safetyConfigs[0].safetyParam & NissanSafetyFlags.LONG_CONTROL)
++    self.assertTrue(CI.CP_SP.intelligentCruiseButtonManagementAvailable)
++
++  @parameterized("car_name, fb_bus", [(CAR.NISSAN_LEAF, None), (CAR.NISSAN_LEAF, 1),
++                                      (CAR.NISSAN_LEAF_IC, None), (CAR.NISSAN_LEAF_IC, 0)])
++  def test_long_needs_feedback_frame(self, car_name, fb_bus):
++    # 0x180 absent, or on the other harness's bus: no longitudinal, no LONG flag
++    CI = get_interface(car_name, True, fb_bus=fb_bus)
++    self.assertFalse(CI.CP.alphaLongitudinalAvailable)
++    self.assertFalse(CI.CP.openpilotLongitudinalControl)
++    self.assertFalse(CI.CP.safetyConfigs[0].safetyParam & NissanSafetyFlags.LONG_CONTROL)
++
++  def test_accel_frames_match_stock(self):
++    # stock ZE1 frames (public route): idle, friction-brake marker, neutral
++    self.assertEqual(create_accel_command(CarControllerParams.PROPILOT_INACTIVE_RAW, 0, False).dat.hex(), "dc53a2ac1b000e03")
++    self.assertEqual(create_accel_command(CarControllerParams.PROPILOT_BRAKE_RAW, 0, True).dat.hex(), "a827d5ac5b000e09")
++    self.assertEqual(create_accel_command(2304, 0, True).dat.hex(), "ff6090ac5b000e03")
++
++  @parameterized("car_name", LEAFS)
++  def test_long_frames(self, car_name):
++    CI = get_interface(car_name, True)
++    CC = structs.CarControl(enabled=True, latActive=True, longActive=True)
++    CC.actuators.accel = 0.0
++    sends = run(CI, CC, structs.CarControlSP(), 1)
++    by_addr = {(addr, bus): dat for addr, dat, bus in sends}
++    # golden bytes from leaf_gw_long: accel 0 -> T 2528, no friction brake
++    self.assertEqual(by_addr[(0x2b0, 2)].hex(), "1f609eac5b000e03")
++    self.assertEqual(by_addr[(0x1c3, 2)].hex(), "000000006400ff27")
++
++    # below PROPILOT_ACCEL_MIN: stock friction-brake marker + pressure 322 (frame 0 again: fresh interface)
++    CI = get_interface(car_name, True)
++    CC.actuators.accel = -2.0
++    sends = run(CI, CC, structs.CarControlSP(), 1)
++    by_addr = {(addr, bus): dat for addr, dat, bus in sends}
++    self.assertEqual(by_addr[(0x2b0, 2)].hex(), "a827d5ac5b000e09")
++    self.assertEqual(by_addr[(0x1c3, 2)].hex(), "142000006484ffdf")
++
++    CC.longActive = False
++    sends = run(CI, CC, structs.CarControlSP(), 1)
++    by_addr = {(addr, bus): dat for addr, dat, bus in sends}
++    # disengaged: the stock idle frame (counter nibble aside)
++    self.assertEqual(by_addr[(0x2b0, 2)].hex(), "dc53a2ac1b001e03")
++
++  @parameterized("car_name, alpha_long", [(c, a) for c in LEAFS for a in (True, False)])
++  def test_no_long_frames_without_long(self, car_name, alpha_long):
++    CI = get_interface(car_name, alpha_long)
++    CC = structs.CarControl(enabled=True, latActive=True, longActive=alpha_long)
++    addrs = {addr for addr, _, _ in run(CI, CC, structs.CarControlSP(), 4)}
++    self.assertEqual({0x2b0, 0x1c3} & addrs, {0x2b0, 0x1c3} if alpha_long else set())
++
++  @parameterized("car_name, alpha_long", [(c, a) for c in LEAFS for a in (True, False)])
++  def test_icbm_buttons(self, car_name, alpha_long):
++    # an ICBM request must never become a spoofed SET/RES press under openpilot longitudinal
++    CI = get_interface(car_name, alpha_long)
++    CC = structs.CarControl(enabled=True, latActive=True, longActive=alpha_long)
++    CC_SP = structs.CarControlSP()
++    CC_SP.intelligentCruiseButtonManagement.sendButton = SendButtonState.increase
++    sends = [(addr, dat, bus) for addr, dat, bus in run(CI, CC, CC_SP, 50) if addr == 0x239 and bus == 2]
++    self.assertTrue(sends)
++
++    cp = CANParser("nissan_leaf_2018_generated", [("CRUISE_THROTTLE", 0)], 2)
++    res_pressed = False
++    for i, s in enumerate(sends):
++      cp.update([(int(i * 2e7), [s])])
++      res_pressed |= any(cp.vl_all["CRUISE_THROTTLE"]["RES_BUTTON"])
++    self.assertEqual(res_pressed, not alpha_long)
++
++
++def heartbeat(status, counter):
++  """The gateway's 0x5FF exactly as it sends it: 'LGW' version status counter 0 checksum."""
++  dat = b"LGW\x01" + bytes([status, counter & 0xFF, 0])
++  return CanData(LEAF_GW_HEARTBEAT, dat + bytes([(0xFF + sum(dat)) & 0xFF]), LEAF_LONG_BUS)
++
++
++def drive(car_name, car_t, accel, frames=200, dt=DT_CTRL, gw_status=lambda i: 0x01):
++  """Run the real interface at 10 m/s: openpilot asks for `accel`, the car reports
++  (via 0x180) acting on T `car_t`. gw_status(frame) is the gateway's heartbeat
++  status, None for no heartbeat. Returns accFaulted per frame."""
++  CI = get_interface(car_name, True)
++  packer = CANPacker("nissan_leaf_2018_generated")
++  CC = structs.CarControl(enabled=True, latActive=True, longActive=True)
++  CC.actuators.accel = accel
++  CC = CC.as_reader()
++  d = round(-0.796 * car_t + 2067.1)
++  now, faults = 0, []
++  CI.update([(now, [])])  # the parsers pick up a message from the second update on (first use subscribes it)
++  for i in range(frames):
++    msgs = [packer.make_can_msg("WHEEL_SPEEDS_REAR", 0, {"WHEEL_SPEED_RR": 36, "WHEEL_SPEED_RL": 36}),   # 36 km/h
++            packer.make_can_msg("WHEEL_SPEEDS_FRONT", 0, {"WHEEL_SPEED_FR": 36, "WHEEL_SPEED_FL": 36}),
++            packer.make_can_msg("PROPULSION_FEEDBACK", feedback_bus(car_name), {"D": d})]
++    if gw_status(i) is not None:
++      msgs.append(heartbeat(gw_status(i), i))
++    out, _ = CI.update([(now, msgs)])
++    faults.append(out.accFaulted)
++    CI.apply(CC, structs.CarControlSP(), now)
++    now += int(dt * 1e9)
++  return faults
++
++
++class TestNissanLeafFollowCheck(unittest.TestCase):
++
++  @parameterized("car_name", LEAFS)
++  def test_faults_when_car_slows_less_than_asked(self, car_name):
++    # openpilot asks for -0.5 m/s^2 (T ~2730) but the car acts on T 2528 (~0): not relaying
++    faults = drive(car_name, car_t=2528, accel=-0.5)
++    self.assertFalse(any(faults[:110]))
++    self.assertTrue(all(faults[130:]))
++
++  @parameterized("car_name", LEAFS)
++  def test_quiet_when_car_follows_or_slows_more(self, car_name):
++    self.assertFalse(any(drive(car_name, car_t=2730, accel=-0.5)))   # follows
++    self.assertFalse(any(drive(car_name, car_t=2784, accel=0.0)))    # slows more than asked: stock winning
++
++  @parameterized("car_name", LEAFS)
++  def test_waits_for_inline_gateway(self, car_name):
++    # the heartbeat with status 00 (gateway waiting, relay closed) is not readiness:
++    # faulted until INLINE, clear while inline, faulted again when it is lost
++    faults = drive(car_name, car_t=2730, accel=-0.5, frames=300, gw_status=lambda i: 0x01 if 100 <= i < 200 else 0x00)
++    self.assertTrue(all(faults[:100]) and not any(faults[101:200]) and all(faults[201:]))
++    # OP_ACTIVE (bit 1) alone is not INLINE; no heartbeat at all is not either
++    self.assertTrue(all(drive(car_name, car_t=2730, accel=-0.5, frames=50, gw_status=lambda i: 0x02)))
++    self.assertTrue(all(drive(car_name, car_t=2730, accel=-0.5, frames=50, gw_status=lambda i: None)))
++
++  def test_no_clock_never_crashes(self):
++    # a missing timestamp must not raise in the controller, and can't fault
++    self.assertFalse(FollowMonitor().update(2730, 2528.0, True, True, None))
++
++  @parameterized("car_name, dt", [(c, dt) for c in LEAFS for dt in (0.01, 0.02)])
++  def test_timing_is_rate_independent(self, car_name, dt):
++    # same ~1.16 s to fault whether the controller runs at 100 Hz or 50 Hz
++    faults = drive(car_name, car_t=2528, accel=-0.5, frames=round(2.0 / dt), dt=dt)
++    self.assertIn(True, faults)
++    self.assertTrue(1.1 <= faults.index(True) * dt <= 1.3, (dt, faults.index(True) * dt))
++
++
++if __name__ == "__main__":
++  unittest.main()

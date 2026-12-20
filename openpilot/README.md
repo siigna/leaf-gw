@@ -39,7 +39,9 @@ only then acts on openpilot's frames. So readiness has its own two gates:
   openpilot won't engage and disengages if it is lost.
 
 Every patch set here has both readiness gates, with tests: mainline opendbc,
-`sunnypilot/`, `starpilot/`, `retropilot/`, `flowpilot/` and `phr00t/`.
+`sunnypilot/`, `zoompilot/`, `starpilot/`, `retropilot/`, `flowpilot/` and
+`phr00t/`. `zoompilot/` also has a branch a comma can install
+(`zoompilot/README.md`).
 
 ## Follow check (0x180)
 
