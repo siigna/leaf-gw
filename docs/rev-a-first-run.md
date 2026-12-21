@@ -267,6 +267,32 @@ goes out before the first copy and is cleared after the last. Host tests
 cover the encoding against log frames, the cadence and the hand-over; panda's
 side is in the zoompilot patch set only.
 
+## Third engagement: substitution held
+
+With the request copy in place (gateway firmware and the zoompilot patch
+above), parked first: with openpilot longitudinal on, the heartbeat showed
+`INLINE` and `MIRROR`, the gateway's `0x2F9` arrived at 50 Hz, panda forwarded
+none of the car's, and no 50 ms tick had both or neither. Then two
+engagements (`gwrec6.log`, 20 Hz):
+
+- **67 s engaged, then 14 s**, with no counter gaps and never two copies.
+- For the first 55 s openpilot asked for slightly more acceleration than stock
+  (T about 2396 against 2520 to 2560). Stock's request went to the car: the
+  rule only lets openpilot add slowing.
+- **From 326 s openpilot asked for more slowing than stock and the gateway
+  carried it for 11 s**: T 2670 to 2777 on the wire while the ADAS unit's own
+  request, which only it and the gateway saw, ran down to 2057, 722 counts
+  away. The car slowed from 38 to 23 km/h. **ICC stayed engaged throughout**,
+  where the second engagement lost it in 0.19 s.
+- ICC then dropped at 22.8 km/h (the driver's brake shows 1.2 s later). Why is
+  not established; it was not the 0.2 s pattern.
+
+**A hazard this exposes.** While openpilot holds the car slower than ICC's set
+speed, ICC's own request winds up to full acceleration (T 2057 here). The
+gateway forwards stock's request the moment openpilot stops asking for more
+slowing, so openpilot letting go in that state hands the car a full
+acceleration request. Nothing limits that step yet. Here ICC cancelled first.
+
 ## What this shows, and what it doesn't
 
 Shown, on this board and this car: the supply path and rails, the relays
@@ -275,7 +301,7 @@ passing, all three transceivers, and forwarding that keeps every `0x2B0` and
 `0x1C3` frame in order at 100 Hz, including real ICC acceleration, braking
 and hold requests.
 
-Not shown: sustained substitution on `0x2B0` (the friction channel has 2.3 s);
+Not shown: openpilot's friction request carried on a car beyond the 2.3 s pulse;
 any fault path but the loss of openpilot's frames; the TPS3828 dropping the relays when the MCU stops; the
 0.4 ms coil pulses leaving the contacts still; termination measured on the
 split bus; anything on the other boards.
