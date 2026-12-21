@@ -1,5 +1,5 @@
 diff --git a/opendbc/car/nissan/carcontroller.py b/opendbc/car/nissan/carcontroller.py
-index 20234a87..219c3280 100644
+index 20234a87..a69be584 100644
 --- a/opendbc/car/nissan/carcontroller.py
 +++ b/opendbc/car/nissan/carcontroller.py
 @@ -10,6 +10,46 @@ from opendbc.car.common.filter_simple import FirstOrderFilter
@@ -80,7 +80,7 @@ index 20234a87..219c3280 100644
 +        raw_accel = CarControllerParams.PROPILOT_INACTIVE_RAW
 +
 +      brake_pressure = round(max(0.0, CarControllerParams.PROPILOT_ACCEL_MIN - accel) * CarControllerParams.BRAKE_GAIN) if brake_mode else 0
-+      if stopping and CS.out.vEgo < self.CP.vEgoStopping:
++      if stopping and CS.out.vEgo < CarControllerParams.V_EGO_STOPPING:
 +        brake_pressure = CarControllerParams.BRAKE_MAX
 +      brake_pressure = int(np.clip(brake_pressure, 0, CarControllerParams.BRAKE_MAX))
 +
@@ -251,10 +251,10 @@ index 24a49e02..e645a73c 100644
 +  dat[7] = (0x01 + 0xC3 + sum(dat[:7])) & 0xFF
 +  return CanData(0x1C3, bytes(dat), LEAF_LONG_BUS)
 diff --git a/opendbc/car/nissan/values.py b/opendbc/car/nissan/values.py
-index 485655b7..965eb61f 100644
+index 485655b7..8c57c509 100644
 --- a/opendbc/car/nissan/values.py
 +++ b/opendbc/car/nissan/values.py
-@@ -23,12 +23,27 @@ class CarControllerParams:
+@@ -23,12 +23,28 @@ class CarControllerParams:
    LKAS_MAX_TORQUE = 1               # A value of 1 is easy to overpower
    STEER_THRESHOLD = 1.0
  
@@ -271,6 +271,7 @@ index 485655b7..965eb61f 100644
 +  PROPILOT_BRAKE_RAW = 3415     # stock friction-brake marker
 +  BRAKE_MAX = 659
 +  BRAKE_GAIN = 264.0
++  V_EGO_STOPPING = 0.5  # m/s; CarParams.vEgoStopping is deprecated on this base
 +
    def __init__(self, CP):
      pass
@@ -681,10 +682,10 @@ index d70ffab4..180da5a5 100644
              self.last_button_frame = self.frame
 diff --git a/opendbc/sunnypilot/car/nissan/test_nissan.py b/opendbc/sunnypilot/car/nissan/test_nissan.py
 new file mode 100644
-index 00000000..78f05e9b
+index 00000000..cb2398bc
 --- /dev/null
 +++ b/opendbc/sunnypilot/car/nissan/test_nissan.py
-@@ -0,0 +1,214 @@
+@@ -0,0 +1,223 @@
 +"""
 +Copyright (c) 2021-, Haibin Wen, sunnypilot, and a number of other contributors.
 +
@@ -700,7 +701,7 @@ index 00000000..78f05e9b
 +from opendbc.car import CanData, DT_CTRL, gen_empty_fingerprint, structs
 +from opendbc.car.car_helpers import interfaces
 +from opendbc.car.nissan.carcontroller import FollowMonitor
-+from opendbc.car.nissan.nissancan import LEAF_FEEDBACK_ADDR, LEAF_GW_HEARTBEAT, LEAF_LONG_BUS, create_accel_command
++from opendbc.car.nissan.nissancan import LEAF_FEEDBACK_ADDR, LEAF_GW_HEARTBEAT, LEAF_LONG_BUS, create_accel_command, create_brake_command
 +from opendbc.car.nissan.values import CAR, CarControllerParams, NissanSafetyFlags
 +from opendbc.sunnypilot.car.nissan.values import NissanSafetyFlagsSP
 +
@@ -804,6 +805,15 @@ index 00000000..78f05e9b
 +    by_addr = {(addr, bus): dat for addr, dat, bus in sends}
 +    # disengaged: the stock idle frame (counter nibble aside)
 +    self.assertEqual(by_addr[(0x2b0, 2)].hex(), "dc53a2ac1b001e03")
++
++  @parameterized("car_name", [(c,) for c in LEAFS])
++  def test_stopping_holds_max_brake(self, car_name):
++    # CarParams.vEgoStopping is deprecated on this base: reading it crashed card at the first stop
++    CI = get_interface(car_name, True)
++    CC = structs.CarControl(enabled=True, latActive=True, longActive=True)
++    CC.actuators.longControlState = structs.CarControl.Actuators.LongControlState.stopping
++    by_addr = {addr: dat for addr, dat, _ in run(CI, CC, structs.CarControlSP(), 1)}
++    self.assertEqual(by_addr[0x1c3], create_brake_command(CarControllerParams.BRAKE_MAX, 0, True, True).dat)
 +
 +  @parameterized("car_name, alpha_long", [(c, a) for c in LEAFS for a in (True, False)])
 +  def test_no_long_frames_without_long(self, car_name, alpha_long):

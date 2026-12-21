@@ -1,5 +1,5 @@
 diff --git a/opendbc/car/nissan/carcontroller.py b/opendbc/car/nissan/carcontroller.py
-index 42f693a2..6fa9d4b8 100644
+index 42f693a2..44e9505b 100644
 --- a/opendbc/car/nissan/carcontroller.py
 +++ b/opendbc/car/nissan/carcontroller.py
 @@ -8,6 +8,46 @@ from opendbc.car.nissan.values import CAR, CarControllerParams
@@ -80,7 +80,7 @@ index 42f693a2..6fa9d4b8 100644
 +        raw_accel = CarControllerParams.PROPILOT_INACTIVE_RAW
 +
 +      brake_pressure = round(max(0.0, CarControllerParams.PROPILOT_ACCEL_MIN - accel) * CarControllerParams.BRAKE_GAIN) if brake_mode else 0
-+      if stopping and CS.out.vEgo < self.CP.vEgoStopping:
++      if stopping and CS.out.vEgo < CarControllerParams.V_EGO_STOPPING:
 +        brake_pressure = CarControllerParams.BRAKE_MAX
 +      brake_pressure = int(np.clip(brake_pressure, 0, CarControllerParams.BRAKE_MAX))
 +
@@ -244,15 +244,15 @@ index 24a49e02..e645a73c 100644
 +  return CanData(0x1C3, bytes(dat), LEAF_LONG_BUS)
 diff --git a/opendbc/car/nissan/tests/test_leaf_gw.py b/opendbc/car/nissan/tests/test_leaf_gw.py
 new file mode 100644
-index 00000000..4b4dc21d
+index 00000000..f2215d4d
 --- /dev/null
 +++ b/opendbc/car/nissan/tests/test_leaf_gw.py
-@@ -0,0 +1,129 @@
+@@ -0,0 +1,141 @@
 +from opendbc.car import gen_empty_fingerprint
 +from opendbc.car.nissan.interface import CarInterface
 +from opendbc.can import CANPacker
 +from opendbc.car import Bus, CanData, DT_CTRL, structs
-+from opendbc.car.nissan.nissancan import LEAF_FEEDBACK_ADDR, LEAF_GW_HEARTBEAT, LEAF_LONG_BUS, create_accel_command
++from opendbc.car.nissan.nissancan import LEAF_FEEDBACK_ADDR, LEAF_GW_HEARTBEAT, LEAF_LONG_BUS, create_accel_command, create_brake_command
 +from opendbc.car.nissan.values import DBC
 +from opendbc.car.nissan.values import CAR, CarControllerParams, NissanSafetyFlags
 +
@@ -311,6 +311,18 @@ index 00000000..4b4dc21d
 +    sent += [(m[0], m[2]) for m in can_sends]  # CanData(address, dat, src)
 +    now += int(DT_CTRL * 1e9)
 +  assert (0x2B0, LEAF_LONG_BUS) in sent and (0x1C3, LEAF_LONG_BUS) in sent
++
++
++def test_leaf_long_stopping_holds_max_brake():
++  # CarParams.vEgoStopping is deprecated on this base: reading it crashed card at the first stop
++  CI = CarInterface(CarInterface.get_params(CAR.NISSAN_LEAF, _fp(), [], True, False, False))
++  CC = structs.CarControl()
++  CC.enabled = CC.latActive = CC.longActive = True
++  CC.actuators.longControlState = structs.CarControl.Actuators.LongControlState.stopping
++  CI.update([])
++  _, can_sends = CI.apply(CC.as_reader(), 0)
++  by_addr = {m[0]: m[1] for m in can_sends}
++  assert by_addr[0x1C3] == create_brake_command(CarControllerParams.BRAKE_MAX, 0, True, True).dat
 +
 +
 +def test_leaf_long_needs_feedback_frame():
@@ -378,10 +390,10 @@ index 00000000..4b4dc21d
 +  assert all(_drive(car_t=2730, accel=-0.5, frames=50, gw_status=lambda i: 0x02))
 +  assert all(_drive(car_t=2730, accel=-0.5, frames=50, gw_status=lambda i: None))
 diff --git a/opendbc/car/nissan/values.py b/opendbc/car/nissan/values.py
-index 7d6e48a3..968d9442 100644
+index 7d6e48a3..fc6a050e 100644
 --- a/opendbc/car/nissan/values.py
 +++ b/opendbc/car/nissan/values.py
-@@ -23,12 +23,27 @@ class CarControllerParams:
+@@ -23,12 +23,28 @@ class CarControllerParams:
    LKAS_MAX_TORQUE = 1               # A value of 1 is easy to overpower
    STEER_THRESHOLD = 1.0
  
@@ -398,6 +410,7 @@ index 7d6e48a3..968d9442 100644
 +  PROPILOT_BRAKE_RAW = 3415     # stock friction-brake marker
 +  BRAKE_MAX = 659
 +  BRAKE_GAIN = 264.0
++  V_EGO_STOPPING = 0.5  # m/s; CarParams.vEgoStopping is deprecated on this base
 +
    def __init__(self, CP):
      pass

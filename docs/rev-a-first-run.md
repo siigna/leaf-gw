@@ -170,6 +170,43 @@ The brake marker always has aux 2, inactive frames aux 0. The gateway writes
 aux 0 when it substitutes, a quarter-count of resolution lost, and not a
 format error.
 
+## Friction channel alone
+
+A third run asked only the second question above. A temporary hook in the
+Leaf car controller (not in any patch set, and removed afterwards) left
+`0x2B0` at stock's value and put a friction request of 80 on `0x1C3` while the
+distance button was held. With stock ICC engaged at 38.7 km/h, three presses
+gave 2.3 s of substitution in all (`gwrec5.log`).
+
+- **Stock ICC stayed engaged**, through the pulse and for the 20 s after it.
+  Whatever cancels ICC on a changed `0x2B0` does not watch `0x1C3`.
+- **The car braked**: 38.66 to 37.34 km/h, about 0.16 m/s². Stock held its own
+  request at T 2544 for the length of the pulse.
+- **The stop lamps stayed dark.** The lamp status bit (`0x35D` byte 4 bit 4)
+  read 0 throughout, although the substituted frames carried the brake-mode
+  bit that stock's lamp status follows by 70 ms. When stock braked by itself
+  16 s later the bit came on within 0.2 s. So the lamps are not driven from
+  the CAN request; the likely path is the ADAS unit's own relay output, which
+  the gateway cannot reach. Braking added through the gateway is unlit on
+  this board.
+
+**openpilot's car process then crashed**, at the first stop. Stock ICC brought
+the car to rest; openpilot's planner entered its stopping state, and the Leaf
+controller read `CarParams.vEgoStopping`, which is a deprecated field on the
+mainline, sunnypilot and zoompilot bases and raises when read. openpilot
+alarmed (communication issue, process not running). The gateway saw
+openpilot's frames stop and dropped OP_ACTIVE within 0.1 s, so stock's frames
+went through untouched: the fail-open path, exercised on a car for the first
+time, though not by design. The three patch sets now carry the threshold as
+a constant, with a test that fails on the old code. The older bases
+(StarPilot, RetroPilot, FlowPilot, phr00t) still have the field live.
+
+This log also has the first counter gaps of any run, three of them: two in
+the first 0.1 s after the bus woke (no frames before it) and one 6.4 s later,
+all parked, before any engagement. They look like the ADAS unit starting up
+with the recorder already running, which no earlier log covers; that is not
+confirmed.
+
 ## What this shows, and what it doesn't
 
 Shown, on this board and this car: the supply path and rails, the relays
@@ -178,8 +215,7 @@ passing, all three transceivers, and forwarding that keeps every `0x2B0` and
 `0x1C3` frame in order at 100 Hz, including real ICC acceleration, braking
 and hold requests.
 
-Not shown: sustained substitution (the gateway carrying openpilot's request
-for more than a frame), and anything with the new arbitration rule on a car;
-any fault path; the TPS3828 dropping the relays when the MCU stops; the
+Not shown: sustained substitution on `0x2B0` (the friction channel has 2.3 s);
+any fault path but the loss of openpilot's frames; the TPS3828 dropping the relays when the MCU stops; the
 0.4 ms coil pulses leaving the contacts still; termination measured on the
 split bus; anything on the other boards.
