@@ -632,6 +632,32 @@ segment, not the sender. Panda `harnessStatus` reports connection/orientation,
 not relay contact position. Use independent contact observation to establish
 bypass. For physical lamp measurements see the [rev B bench matrix](rev-b-stop-lamps.md).
 
+## Sixth drive: the installed setup again
+
+Board firmware `0b1246c`, the request-copy panda change, none of the
+candidate patches (`gwrec9.log`, 20 Hz). 183 s engaged over six engagements,
+57 s of substitution, no counter gaps, never two request copies, no warning.
+The guard against commanding over an inactive ICC had nothing to block.
+
+- Once stock ICC braked hard by itself (its own brake marker, pressure to
+  486, more than openpilot asked), apparently for a vehicle ahead, down to
+  1.5 km/h. The lamp bit was on for that.
+- Once openpilot alone brought the car to rest with light friction (pressure
+  to 46). The lamp bit stayed off. Across the drive it was on in 59 of the
+  61 moving friction samples where stock was on its marker, and in 10 of the
+  52 where it was not (the half second after stock lets go).
+- ICC cancelled itself at 23.1 km/h again while openpilot was slowing with
+  nothing ahead, which the driver experienced as not stopping for stop signs.
+- After the stop the car did not move off by itself; the driver used the
+  accelerator after 0.6 s, so this run does not show whether it would have.
+
+Vehicle speed reaches the ADAS unit over V-CAN only, through the comma's
+panda: `0x280`, `0x284`, `0x285`, `0x286`, `0x354` and `0x355` on the car side
+all follow it (correlation above 0.995), and none of the Chassis CAN frames
+do. `0x27A` from the ADAS side follows it too (0.9998), which may be the ADAS
+unit's own figure. Both of ICC's limits here, the cutoff and the standstill
+hold, depend on that speed. Nothing has been tried with it.
+
 ## What this shows, and what it doesn't
 
 Shown, on this board and this car: the supply path and rails, the relays
