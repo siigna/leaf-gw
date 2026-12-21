@@ -327,6 +327,15 @@ copies, ICC engaged throughout.
   to 2760) and slowed from 8 to 3 km/h after the driver lifted. Fixed as
   described above: slowing now goes at once. That fix is host-tested against
   this case and not driven.
+- **A malfunction warning at the end** (a general one; steering kept
+  working, and it clears with a restart). At the third stop stock ICC took
+  its own standstill hold, then about 3 s later its frames went inactive and
+  its status byte (`0x30F` byte 0) left 8 for 24, then 40. For the next 8 s
+  the gateway kept openpilot's brake hold (marker, pressure 659) on the wire
+  over stock's inactive frames, until ICC switched off. Whether that caused
+  the warning is not shown, but openpilot has no business commanding while
+  ICC is not: the gateway now substitutes nothing while the ADAS unit's
+  `0x2B0` is inactive. Host-tested, not driven.
 
 ## What this shows, and what it doesn't
 
