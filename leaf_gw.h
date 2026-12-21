@@ -41,6 +41,16 @@ bool    leaf_2b0_active(const uint8_t d[8]);
 /* byte 3 is a stock state field; encode writes 0xAC, the gateway keeps the stock one */
 void    leaf_2b0_encode(uint8_t d[8], int command, bool active, uint8_t counter);
 
+/* ---- request copy on V-CAN (0x2F9) ----
+ * The car relays each 0x2B0 request onto V-CAN as 0x2F9 (2 bytes, 50 Hz): the
+ * request's inverted-T field (0x2B0 byte 1 high nibble : byte 0) followed by
+ * that frame's counter nibble, for every second 0x2B0 frame. On 40 stock logs
+ * 119,943 of 119,976 0x2F9 frames equal this for a 0x2B0 frame 0 to 2 back (the
+ * rest sit where the 0x2B0 log stalls). The ADAS unit drops ICC within 0.2 s
+ * when the copy stops matching what it sent (docs/rev-a-first-run.md). */
+#define LEAF_ID_MIRROR      0x2F9u
+void leaf_2f9_from_2b0(const uint8_t in[8], uint8_t out[2]);
+
 /* ---- gateway heartbeat ----
  * The gateway sends this on its V-CAN port at 50 Hz so openpilot can tell a
  * gateway is installed (fingerprint) and alive (panda rx check) before and while
@@ -51,6 +61,7 @@ void    leaf_2b0_encode(uint8_t d[8], int command, bool active, uint8_t counter)
 #define LEAF_HB_PERIOD_MS   20u   /* 50 Hz: older forks fingerprint for only 0.1 s */
 #define LEAF_HB_INLINE      0x01u   /* MCU is bridging Chassis CAN (relay engaged)    */
 #define LEAF_HB_OP_ACTIVE   0x02u   /* gateway is substituting openpilot's command    */
+#define LEAF_HB_MIRROR      0x04u   /* gateway is sending 0x2F9 on its V-CAN port     */
 void leaf_hb_encode(uint8_t d[8], uint8_t status, uint8_t counter);
 bool leaf_hb_valid(const uint8_t d[8]);
 

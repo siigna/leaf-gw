@@ -43,6 +43,23 @@ void gw_on_op_frame(gw_state *s, uint32_t now_ms, uint32_t id, const uint8_t d[8
     s->engaged = s->accel_seen && s->brake_seen && s->op_accel_active;
 }
 
+bool gw_op_present(const gw_state *s, uint32_t now_ms) {
+    return s->accel_seen && s->brake_seen && ((uint32_t)(now_ms - s->last_op_ms) <= s->timeout_ms);
+}
+
+void gw_set_mirror(gw_state *s, bool on) {
+    s->mirror = on;
+    if (!on) s->mirror_skip = false;       /* the next run starts with a frame */
+}
+
+bool gw_mirror_frame(gw_state *s, uint32_t id, const uint8_t in[8], uint8_t out[2]) {
+    if (!s->mirror || id != LEAF_ID_ACCEL || !leaf_2b0_valid(in)) return false;
+    s->mirror_skip = !s->mirror_skip;
+    if (!s->mirror_skip) return false;
+    leaf_2f9_from_2b0(in, out);            /* the stock request, whatever goes to the car */
+    return true;
+}
+
 gw_action gw_on_adas_frame(const gw_state *s, uint32_t now_ms,
                            uint32_t id, const uint8_t in[8], uint8_t out[8]) {
     memcpy(out, in, 8);                    /* default: pass through unchanged */

@@ -43,6 +43,16 @@ Every patch set here has both readiness gates, with tests: mainline opendbc,
 `phr00t/`. `zoompilot/` also has a branch a comma can install
 (`zoompilot/README.md`).
 
+### Request copy (`0x2F9`), zoompilot only so far
+
+Gateway firmware from 2026-12-20 on sets heartbeat status bit 2 (`MIRROR`)
+while it sends the ADAS unit its own copy of the request (`0x2F9`) on V-CAN,
+which it does whenever valid `0x2B0` and `0x1C3` commands arrive from
+openpilot. panda must then stop forwarding the car's `0x2F9` (bus 0 to 2), or
+the ADAS unit gets both. `zoompilot/` does this (`nissan_fwd_hook`, with a
+100 ms limit on the heartbeat's age). **The other patch sets do not yet: with
+this firmware, do not enable openpilot longitudinal on them.** Not driven yet.
+
 ## Follow check (0x180)
 
 The heartbeat proves a gateway is installed. The follow check shows the car's

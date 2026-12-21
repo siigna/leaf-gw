@@ -188,15 +188,18 @@ static void rx_to_tx(const CAN_FIFOMailBox_TypeDef *mb, CAN_FIFOMailBox_TypeDef 
   m->RDHR = mb->RDHR;
 }
 
-/* Build a standard-id TX mailbox from id + 8 bytes and send it on a bus. */
-static void send_std(uint32_t id, const uint8_t d[8], uint8_t bus) {
+/* Build a standard-id TX mailbox from id + len (<= 8) bytes and send it on a bus. */
+static void send_std_len(uint32_t id, const uint8_t *p, uint32_t len, uint8_t bus) {
+  uint8_t d[8] = {0};
+  for (uint32_t i = 0U; i < len; i++) { d[i] = p[i]; }
   CAN_FIFOMailBox_TypeDef m;
   m.RDLR = d[0] | (d[1] << 8) | (d[2] << 16) | ((uint32_t)d[3] << 24);
   m.RDHR = d[4] | (d[5] << 8) | (d[6] << 16) | ((uint32_t)d[7] << 24);
-  m.RDTR = 8U;
+  m.RDTR = len;
   m.RIR = (id << 21) | 1U;   /* std id, TXRQ */
   can_send(&m, bus, false);
 }
+static void send_std(uint32_t id, const uint8_t d[8], uint8_t bus) { send_std_len(id, d, 8U, bus); }
 
 static void copy_bytes(const CAN_FIFOMailBox_TypeDef *mb, uint8_t out[8]) {
   for (int i = 0; i < 8; i++) out[i] = GET_BYTE(mb, i);
@@ -217,6 +220,10 @@ void CAN1_RX0_IRQ_Handler(void) {
       if (sub_on && ((mb->RIR & 4U) == 0U) && (GET_LEN(mb) == 8U)) {   /* std, 8 bytes: may substitute */
         uint8_t in[8], out[8];
         copy_bytes(mb, in);
+        uint8_t copy[2];
+        if (gw_mirror_frame(&S, GET_ADDR(mb), in, copy)) {   /* the ADAS unit's own request, back to it on V-CAN */
+          send_std_len(LEAF_ID_MIRROR, copy, 2U, 2);
+        }
         if (gw_on_adas_frame(&S, now_ms(), GET_ADDR(mb), in, out) == GW_SUBSTITUTE) {
           m.RDLR = out[0] | (out[1] << 8) | (out[2] << 16) | ((uint32_t)out[3] << 24);
           m.RDHR = out[4] | (out[5] << 8) | (out[6] << 16) | ((uint32_t)out[7] << 24);
@@ -422,7 +429,14 @@ int main(void) {
     in.coil_raw = coil_raw();
     sup_step(&SUP, now, &in);
 
-    if (sup_heartbeat(&SUP) && ((uint32_t)(now - hb_last) >= LEAF_HB_PERIOD_MS)) {
+    /* the request copy (0x2F9) is ours to send while openpilot is on the bus and we
+     * may substitute. A change is announced at once, around the switch: bit set
+     * before the first copy, clear after the last (gw_engine.h). */
+    bool mirror = sup_heartbeat(&SUP) && sup_inline(&SUP) && sub_on && gw_op_present(&S, now);
+    bool mirror_edge = mirror != S.mirror;
+    if (mirror_edge && !mirror) { gw_set_mirror(&S, false); }
+
+    if (sup_heartbeat(&SUP) && (mirror_edge || ((uint32_t)(now - hb_last) >= LEAF_HB_PERIOD_MS))) {
       /* heartbeat on the V-CAN tap: openpilot only offers / keeps longitudinal
        * while it hears us; silent once faulted, so its rx check drops controls */
       uint8_t hb[8];
@@ -430,10 +444,12 @@ int main(void) {
       if (sup_inline(&SUP) && (leaf_mode(now, S.last_op_ms, S.engaged, S.timeout_ms) == LEAF_ACTIVE)) {
         status |= LEAF_HB_OP_ACTIVE;
       }
+      if (mirror) { status |= LEAF_HB_MIRROR; }
       leaf_hb_encode(hb, status, hb_counter++);
       send_std(LEAF_ID_HEARTBEAT, hb, 2);
       hb_last = now;
     }
+    if (mirror_edge && mirror) { gw_set_mirror(&S, true); }
   }
   return 0;
 }

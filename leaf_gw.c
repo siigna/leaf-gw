@@ -92,6 +92,11 @@ void leaf_2b0_encode(uint8_t d[8], int command, bool active, uint8_t counter) {
 
 /* ---------- gateway heartbeat (0x5FF, gateway -> openpilot) ---------- */
 
+void leaf_2f9_from_2b0(const uint8_t in[8], uint8_t out[2]) {
+    out[0] = (uint8_t)((in[1] & 0xF0u) | (in[0] >> 4));
+    out[1] = (uint8_t)((in[0] << 4) | (in[6] >> 4));
+}
+
 void leaf_hb_encode(uint8_t d[8], uint8_t status, uint8_t counter) {
     d[0] = 'L'; d[1] = 'G'; d[2] = 'W';
     d[3] = LEAF_HB_VERSION;

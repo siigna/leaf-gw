@@ -256,7 +256,16 @@ bench step as pinning which V-CAN segment is panda bus 2.)
   ([`docs/rev-a-first-run.md`](docs/rev-a-first-run.md), "First engagement");
 - the gateway **heartbeat** (`0x5FF`, 50 Hz, sent on the V-CAN port): openpilot
   only offers longitudinal when it sees it at startup, and panda drops control if
-  it stops, so openpilot can't think it is driving when no gateway is inline.
+  it stops, so openpilot can't think it is driving when no gateway is inline;
+- the **request copy** (`0x2F9`): the car relays every `0x2B0` request onto V-CAN
+  (inverted T plus the frame's counter, every second frame), and the ADAS unit
+  drops ICC within 0.2 s when that copy stops matching what it sent. So while
+  an openpilot that sends commands is on the bus, the gateway sends the ADAS
+  unit a `0x2F9` built from the ADAS unit's own request on its V-CAN port, sets
+  the heartbeat's `MIRROR` bit, and the comma's panda stops forwarding the
+  car's copy. The ADAS unit then no longer sees what the car was actually
+  asked for. Only the zoompilot patch set has the panda side yet
+  ([`docs/rev-a-first-run.md`](docs/rev-a-first-run.md), "What cancels ICC").
 
 ```sh
 make test

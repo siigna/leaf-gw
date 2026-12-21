@@ -27,6 +27,8 @@ typedef struct {
     uint32_t timeout_ms;        /* stale-command fail-open threshold      */
     uint32_t accel_ms, brake_ms;      /* arrival of the last valid 0x2B0 / 0x1C3 */
     bool     accel_seen, brake_seen;
+    bool     mirror;            /* sending the ADAS unit its own request as 0x2F9 */
+    bool     mirror_skip;       /* 0x2F9 goes out for every other 0x2B0 (50 Hz)   */
 } gw_state;
 
 void gw_init(gw_state *s, uint32_t timeout_ms);
@@ -41,6 +43,23 @@ void gw_set_op(gw_state *s, uint32_t now_ms, bool engaged,
  * timeout_ms: openpilot sends the pair every cycle, so one half going quiet
  * (or invalid) must not be kept alive by the other. */
 void gw_on_op_frame(gw_state *s, uint32_t now_ms, uint32_t id, const uint8_t d[8]);
+
+/* True while an openpilot that sends commands is on the bus: both halves seen
+ * and the older one within timeout_ms, engaged or not. */
+bool gw_op_present(const gw_state *s, uint32_t now_ms);
+
+/* The request copy. While the gateway may substitute 0x2B0, the car's 0x2F9
+ * would carry the substituted request back to the ADAS unit, which then drops
+ * ICC. So for as long as openpilot is present the gateway sends the ADAS unit a
+ * 0x2F9 built from the ADAS unit's OWN request on the V-CAN port, and the comma
+ * blocks the car's. The heartbeat's MIRROR bit tells the comma which of the two
+ * is on; the backend must send a heartbeat with the bit set BEFORE
+ * gw_set_mirror(true), and one with it clear AFTER gw_set_mirror(false), so the
+ * ADAS unit never gets both copies.
+ * gw_mirror_frame: for a frame from the ADAS side, true when out[2] is to be
+ * sent as 0x2F9 (every other valid 0x2B0 while the mirror is on). */
+void gw_set_mirror(gw_state *s, bool on);
+bool gw_mirror_frame(gw_state *s, uint32_t id, const uint8_t in[8], uint8_t out[2]);
 
 typedef enum { GW_FORWARD = 0, GW_SUBSTITUTE = 1 } gw_action;
 

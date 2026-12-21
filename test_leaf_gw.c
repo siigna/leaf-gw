@@ -324,6 +324,64 @@ static void test_op_frames(void) {
     op_frame_scenarios(0xFFFFFF00u);   /* the scenarios cross the uint32 wrap */
 }
 
+/* 0x2B0 -> 0x2F9 pairs from stock logs (the car's own relay) */
+static void test_mirror(void) {
+    static const struct { uint8_t req[8]; uint8_t copy[2]; } V[] = {
+        {{0x3f,0x60,0x9c,0xac,0x5b,0x00,0x5e,0x06}, {0x63,0xf5}},
+        {{0x01,0x6e,0x9f,0xac,0x5b,0x00,0x7e,0x0c}, {0x60,0x17}},
+    };
+    uint8_t out[2];
+    for (unsigned i = 0; i < sizeof(V) / sizeof(V[0]); i++) {
+        CHECK(leaf_2b0_valid(V[i].req));
+        leaf_2f9_from_2b0(V[i].req, out);
+        CHECK(memcmp(out, V[i].copy, 2) == 0);
+        EQ((out[0] << 4) | (out[1] >> 4), 4095 - leaf_2b0_command(V[i].req));
+    }
+    leaf_2f9_from_2b0(IDLE_2B0, out);              /* idle request: 1500, as the car sends with ICC off */
+    EQ((out[0] << 4) | (out[1] >> 4), 1500);
+
+    gw_state s; gw_init(&s, 50);
+    /* openpilot present: both halves, fresh, engaged or not */
+    CHECK(!gw_op_present(&s, 0));
+    op_accel(&s, 1000, LEAF_2B0_IDLE, false, 0);
+    CHECK(!gw_op_present(&s, 1000));               /* one half is not a comma that controls */
+    op_brake(&s, 1000, 0, false, 0);
+    CHECK(gw_op_present(&s, 1000)); CHECK(gw_op_present(&s, 1050)); CHECK(!gw_op_present(&s, 1051));
+
+    /* off: nothing. on: every other valid 0x2B0, built from the STOCK frame */
+    CHECK(!gw_mirror_frame(&s, LEAF_ID_ACCEL, A_2B0, out));
+    gw_set_mirror(&s, true);
+    int sent = 0;
+    for (int i = 0; i < 100; i++) {
+        uint8_t in[8], want[2];
+        leaf_2b0_encode(in, 2300 + i, true, (uint8_t)i);
+        leaf_2f9_from_2b0(in, want);
+        CHECK(!gw_mirror_frame(&s, LEAF_ID_BRAKE, IDLE_1C3, out));    /* other ids never, and don't shift the cadence */
+        bool tx = gw_mirror_frame(&s, LEAF_ID_ACCEL, in, out);
+        EQ(tx, i % 2 == 0);
+        if (tx) { sent++; CHECK(memcmp(out, want, 2) == 0); EQ(out[1] & 0x0F, i & 0x0F); }
+    }
+    EQ(sent, 50);
+    uint8_t bad[8]; memcpy(bad, A_2B0, 8); bad[0] ^= 0x01;           /* inverse copy broken */
+    CHECK(!leaf_2b0_valid(bad));
+    CHECK(!gw_mirror_frame(&s, LEAF_ID_ACCEL, bad, out));
+    CHECK(gw_mirror_frame(&s, LEAF_ID_ACCEL, A_2B0, out));           /* the bad frame did not use the slot */
+    gw_set_mirror(&s, false);
+    CHECK(!gw_mirror_frame(&s, LEAF_ID_ACCEL, A_2B0, out));
+    gw_set_mirror(&s, true);
+    CHECK(gw_mirror_frame(&s, LEAF_ID_ACCEL, A_2B0, out));           /* a new run starts with a frame */
+
+    /* the copy is the stock request even while the car gets openpilot's */
+    gw_set_op(&s, 2000, true, false, 0, true, 2700);
+    uint8_t in[8], car[8];
+    leaf_2b0_encode(in, 2400, true, 3);
+    EQ(gw_on_adas_frame(&s, 2000, LEAF_ID_ACCEL, in, car), GW_SUBSTITUTE);
+    EQ(leaf_2b0_command(car), 2700);
+    gw_set_mirror(&s, false); gw_set_mirror(&s, true);
+    CHECK(gw_mirror_frame(&s, LEAF_ID_ACCEL, in, out));
+    EQ((out[0] << 4) | (out[1] >> 4), 4095 - 2400);
+}
+
 int main(void) {
     test_1c3();
     test_2b0();
@@ -332,6 +390,7 @@ int main(void) {
     test_arbitration();
     test_engine();
     test_op_frames();
+    test_mirror();
     if (fails) { printf("\n%d test(s) FAILED\n", fails); return 1; }
     printf("all tests passed\n");
     return 0;

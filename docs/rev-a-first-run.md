@@ -247,10 +247,25 @@ So the gateway can hold a different `0x2B0` request only if the ADAS unit's
 copy of `0x2F9` keeps carrying the ADAS unit's own request. The comma's panda
 is the only thing between the two; it would need the stock request from the
 gateway, and a rule that builds the frame, since the forwarding hook used here
-can only clear bits. Not built. It hides from the ADAS unit that its request
+can only clear bits. It hides from the ADAS unit that its request
 is not the one being relayed, which is what substitution means, and the
 tolerance of the check (below 64 counts, above the few counts of ordinary
 jitter) and its exact timing are not measured.
+
+**The frame, exactly.** `0x2F9` is the inverted-T field of a `0x2B0` frame
+(byte 1 high nibble, byte 0) followed by that frame's counter nibble, taken
+from every second request frame, 0 to 2 frames back. That holds for 119,943
+of 119,976 `0x2F9` frames in 40 stock logs; the other 33 sit where a log's
+`0x2B0` stalls.
+
+**What is built on it, not yet driven.** The gateway's third port is on the
+ADAS unit's side of V-CAN, so it sends the copy itself: while valid openpilot
+commands arrive it emits `0x2F9` from each second stock request and sets a
+`MIRROR` bit in its heartbeat, and the comma's panda stops forwarding the
+car's copy for as long as a heartbeat no older than 100 ms says so. The bit
+goes out before the first copy and is cleared after the last. Host tests
+cover the encoding against log frames, the cadence and the hand-over; panda's
+side is in the zoompilot patch set only.
 
 ## What this shows, and what it doesn't
 
