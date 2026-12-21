@@ -40,6 +40,8 @@ def main():
   # mapping sanity: 0 m/s^2 -> T at the fit's zero, monotonic (more accel = lower T)
   assert L.gateway_longitudinal(0.0, True, False, 10.0)[0] == 2528
   assert L.gateway_longitudinal(0.0, False, False, 10.0)[0] == L.PROPILOT_INACTIVE_RAW
+  # At ICC release the stopping state can outlive longActive by one tick.
+  assert L.gateway_longitudinal(-2.0, False, True, 0.0) == (2595, 0, False, False)
   assert L.gateway_longitudinal(-2.0, True, False, 10.0)[0] == L.PROPILOT_BRAKE_RAW
   assert L.gateway_longitudinal(-9.0, True, False, 10.0)[1] == L.BRAKE_MAX  # clamp
   ts = [L.gateway_longitudinal(a / 100, True, False, 10.0)[0] for a in range(-78, 80)]

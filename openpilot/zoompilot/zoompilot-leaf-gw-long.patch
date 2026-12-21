@@ -1,12 +1,54 @@
 diff --git a/opendbc/car/nissan/carcontroller.py b/opendbc/car/nissan/carcontroller.py
-index 20234a87..a69be584 100644
+index 20234a87..20794148 100644
 --- a/opendbc/car/nissan/carcontroller.py
 +++ b/opendbc/car/nissan/carcontroller.py
-@@ -10,6 +10,46 @@ from opendbc.car.common.filter_simple import FirstOrderFilter
+@@ -10,6 +10,88 @@ from opendbc.car.common.filter_simple import FirstOrderFilter
  from opendbc.sunnypilot.car.nissan.icbm import IntelligentCruiseButtonManagementInterface
  
  VisualAlert = structs.CarControl.HUDControl.VisualAlert
 +LongCtrlState = structs.CarControl.Actuators.LongControlState
++
++
++class DriverRearm:
++  """After losing ICC, require a separate driver engagement, never a return from hold alone."""
++  def __init__(self):
++    self.reset()
++
++  def reset(self):
++    self.released_ts = 0
++    self.press_ts = 0
++    self.pressed = None
++    self.first_active_ts = 0
++
++  def update(self, CS, now):
++    # A released switch must be observed with stock off before a new press.
++    if (not CS.out.canValid or CS.out.accFaulted or not CS.out.cruiseState.available or
++        not 0 < CS.button_ts <= now or now - CS.button_ts >= 100_000_000 or
++        CS.icc_status not in (0, 8) or CS.gw_button not in ("NO_BUTTON_PRESSED", "SET_BUTTON", "RES_BUTTON") or
++        (self.press_ts and (not 0 <= now - self.press_ts < 500_000_000 or
++                            CS.gw_button not in (self.pressed, "NO_BUTTON_PRESSED")))):
++      self.reset()
++      return False
++
++    if CS.icc_status == 0:
++      if self.first_active_ts:
++        self.reset()
++      if CS.gw_button == "NO_BUTTON_PRESSED":
++        self.released_ts = CS.button_ts
++      elif self.released_ts and 0 < CS.button_ts - self.released_ts < 100_000_000:
++        self.press_ts = CS.button_ts
++        self.pressed = CS.gw_button
++        self.released_ts = 0
++      return False
++
++    if not self.press_ts or CS.icc_ts <= self.press_ts:
++      self.reset()
++      return False
++    # The fourth drive returned to 8 for 70 ms before cancelling. Count only
++    # distinct stock timestamps, not repeated controller ticks with one sample.
++    if not self.first_active_ts:
++      self.first_active_ts = CS.icc_ts
++    return CS.icc_ts - self.first_active_ts >= 100_000_000
 +
 +
 +class FollowMonitor:
@@ -49,15 +91,16 @@ index 20234a87..a69be584 100644
  
  
  class CarController(CarControllerBase, IntelligentCruiseButtonManagementInterface):
-@@ -23,6 +63,7 @@ class CarController(CarControllerBase, IntelligentCruiseButtonManagementInterfac
+@@ -23,6 +105,8 @@ class CarController(CarControllerBase, IntelligentCruiseButtonManagementInterfac
      self.apply_angle_last = 0
  
      self.packer = CANPacker(dbc_names[Bus.pt])
 +    self.follow = FollowMonitor()
++    self.rearm = DriverRearm()
  
    def update(self, CC, CC_SP, CS, now_nanos):
      actuators = CC.actuators
-@@ -31,6 +72,36 @@ class CarController(CarControllerBase, IntelligentCruiseButtonManagementInterfac
+@@ -31,6 +115,47 @@ class CarController(CarControllerBase, IntelligentCruiseButtonManagementInterfac
  
      can_sends = []
  
@@ -66,12 +109,23 @@ index 20234a87..a69be584 100644
 +    # friction brake) on the leaf-gw control bus. It does NOT silence the stock
 +    # ADAS ECU, so stock AEB stays live; the inline gateway re-emits these onto
 +    # Chassis CAN and yields to a stronger stock request (magnitude arbitration).
-+    if self.CP.openpilotLongitudinalControl and self.car_fingerprint in (CAR.NISSAN_LEAF, CAR.NISSAN_LEAF_IC):
++    long_enabled = self.CP.openpilotLongitudinalControl and self.car_fingerprint in (CAR.NISSAN_LEAF, CAR.NISSAN_LEAF_IC)
++    if long_enabled:
 +      accel = float(np.clip(actuators.accel, CarControllerParams.ACCEL_MIN, CarControllerParams.ACCEL_MAX))
-+      stopping = actuators.longControlState == LongCtrlState.stopping
-+      brake_mode = CC.longActive and (accel < CarControllerParams.PROPILOT_ACCEL_MIN or stopping)
++      # 0x30F runs at 10 Hz. A brief 40 -> 8 before off must not restart a hold.
++      fresh = now_nanos is not None and CS.icc_ts > 0 and 0 <= now_nanos - CS.icc_ts < 200_000_000
++      if CC.longActive and not (fresh and CS.out.cruiseState.enabled):
++        CS.gw_icc_blocked = True
++      if not CS.gw_icc_blocked or CC.enabled or CC.longActive or not fresh:
++        self.rearm.reset()
++      elif self.rearm.update(CS, now_nanos):
++        CS.gw_icc_blocked = False
++        self.rearm.reset()
++      active = CC.longActive and not CS.gw_icc_blocked
++      stopping = active and actuators.longControlState == LongCtrlState.stopping
++      brake_mode = active and (accel < CarControllerParams.PROPILOT_ACCEL_MIN or stopping)
 +
-+      if CC.longActive:
++      if active:
 +        if brake_mode:
 +          raw_accel = CarControllerParams.PROPILOT_BRAKE_RAW
 +        else:
@@ -84,42 +138,47 @@ index 20234a87..a69be584 100644
 +        brake_pressure = CarControllerParams.BRAKE_MAX
 +      brake_pressure = int(np.clip(brake_pressure, 0, CarControllerParams.BRAKE_MAX))
 +
-+      can_sends.append(nissancan.create_accel_command(raw_accel, self.frame, CC.longActive))
-+      CS.gw_follow_fault = self.follow.update(raw_accel, CS.leaf_feedback, CC.longActive,
++      can_sends.append(nissancan.create_accel_command(raw_accel, self.frame, active))
++      CS.gw_follow_fault = self.follow.update(raw_accel, CS.leaf_feedback, active,
 +                                              CS.out.vEgo > 2.0 and not CS.out.gasPressed and not CS.out.brakePressed,
 +                                              None if now_nanos is None else now_nanos * 1e-9)
 +      can_sends.append(nissancan.create_brake_command(brake_pressure, self.frame,
-+                                                      CC.longActive and brake_pressure > 0, brake_mode))
++                                                      active and brake_pressure > 0, brake_mode))
 +
      ### STEER ###
      steer_hud_alert = 1 if hud_control.visualAlert in (VisualAlert.steerRequired, VisualAlert.ldw) else 0
  
-@@ -80,6 +151,8 @@ class CarController(CarControllerBase, IntelligentCruiseButtonManagementInterfac
+@@ -80,6 +205,8 @@ class CarController(CarControllerBase, IntelligentCruiseButtonManagementInterfac
  
      new_actuators = actuators.as_builder()
      new_actuators.steeringAngleDeg = self.apply_angle_last
-+    if self.CP.openpilotLongitudinalControl:
-+      new_actuators.accel = float(np.clip(actuators.accel, CarControllerParams.ACCEL_MIN, CarControllerParams.ACCEL_MAX))
++    if long_enabled:
++      new_actuators.accel = accel if active else 0.0
  
      self.frame += 1
      return new_actuators, can_sends
 diff --git a/opendbc/car/nissan/carstate.py b/opendbc/car/nissan/carstate.py
-index e6d2c279..2b9e8cbf 100644
+index e6d2c279..8f9f3926 100644
 --- a/opendbc/car/nissan/carstate.py
 +++ b/opendbc/car/nissan/carstate.py
-@@ -25,6 +25,11 @@ class CarState(CarStateBase, CarStateExt):
+@@ -25,6 +25,16 @@ class CarState(CarStateBase, CarStateExt):
      self.shifter_values = can_define.dv["GEARBOX"]["GEAR_SHIFTER"]
  
      self.distance_button = 0
 +    # leaf-gw: T the car is acting on (from 0x180), and the controller's follow-check result
 +    self.leaf_feedback = None
 +    self.gw_follow_fault = False
++    self.gw_icc_blocked = False
++    self.icc_status = None
++    self.icc_ts = 0
++    self.button_ts = 0
++    self.gw_button = None
 +    self._feedback_ts = 0
 +    self._feedback_age = 0
  
    def update(self, can_parsers) -> tuple[structs.CarState, structs.CarStateSP]:
      cp = can_parsers[Bus.pt]
-@@ -132,6 +137,16 @@ class CarState(CarStateBase, CarStateExt):
+@@ -132,6 +142,39 @@ class CarState(CarStateBase, CarStateExt):
        self.lkas_hud_msg = copy.copy(cp_adas.vl["PROPILOT_HUD"])
        self.lkas_hud_info_msg = copy.copy(cp_adas.vl["PROPILOT_HUD_INFO_MSG"])
  
@@ -130,7 +189,30 @@ index e6d2c279..2b9e8cbf 100644
 +      self._feedback_age = 0 if ts != self._feedback_ts else self._feedback_age + 1
 +      self._feedback_ts = ts
 +      self.leaf_feedback = (2067.1 - d) / 0.796 if (ts and self._feedback_age <= 5) else None
-+      # the gateway sends its heartbeat from power-on; only INLINE says it is bridging Chassis CAN
++      # CRUISE_ENABLED alone stays high through hold (24) and the warning (40).
++      # Require the whole byte to be 8, including every sample in a batched update.
++      self.icc_ts = cp_adas.ts_nanos["CRUISE_STATE"]["CRUISE_ENABLED"]
++      samples = cp_adas.vl_all["CRUISE_STATE"]
++      if samples["CRUISE_ENABLED"]:
++        statuses = {int(hi) * 16 + int(on) * 8 + int(lo) for hi, on, lo in zip(
++          samples["ICC_STATUS_HIGH"], samples["CRUISE_ENABLED"], samples["ICC_STATUS_LOW"], strict=True)}
++        self.icc_status = statuses.pop() if len(statuses) == 1 else None
++      if ret.cruiseState.enabled and self.icc_status != 8:
++        self.gw_icc_blocked = True
++      # Only the car-side switch message counts, never the copy queued to bus 2.
++      self.button_ts = cp.ts_nanos["CRUISE_THROTTLE"]["RES_BUTTON"]
++      switches = cp.vl_all["CRUISE_THROTTLE"]
++      if switches["RES_BUTTON"]:
++        keys = ("SET_BUTTON", "RES_BUTTON", "CANCEL_BUTTON", "PROPILOT_BUTTON", "FOLLOW_DISTANCE_BUTTON", "NO_BUTTON_PRESSED")
++        buttons = {tuple(k for k, bit in zip(keys, bits, strict=True) if bit)
++                   for bits in zip(*(switches[k] for k in keys), strict=True)}
++        self.gw_button = None
++        if len(buttons) == 1 and not any(switches["USER_BRAKE_PRESSED"]) and max(switches["GAS_PEDAL"]) <= 3:
++          pressed = buttons.pop()
++          if len(pressed) == 1:
++            self.gw_button = pressed[0]
++      # Normal hold is a loss of ICC control, not a cruise hardware fault.
++      ret.cruiseState.enabled = ret.cruiseState.enabled and not self.gw_icc_blocked
 +      ret.accFaulted = self.gw_follow_fault or not cp_adas.vl["LEAF_GW_HEARTBEAT"]["INLINE"]
 +
      CarStateExt.update_ext(self, ret, ret_sp, can_parsers)
@@ -283,6 +365,20 @@ index 485655b7..8c57c509 100644
  
  
  class Footnote(Enum):
+diff --git a/opendbc/dbc/generator/nissan/_nissan_common.dbc b/opendbc/dbc/generator/nissan/_nissan_common.dbc
+index 8bef520f..09759f30 100644
+--- a/opendbc/dbc/generator/nissan/_nissan_common.dbc
++++ b/opendbc/dbc/generator/nissan/_nissan_common.dbc
+@@ -67,7 +67,9 @@ BO_ 451 PROPILOT_BRAKE: 8 XXX
+  SG_ BRAKE_ACTIVE : 47|1@0+ (1,0) [0|1] "" XXX
+
+ BO_ 783 CRUISE_STATE: 3 XXX
++ SG_ ICC_STATUS_HIGH : 7|4@0+ (1,0) [0|15] "" XXX
+  SG_ CRUISE_ENABLED : 3|1@0+ (1,0) [0|1] "" XXX
++ SG_ ICC_STATUS_LOW : 2|3@0+ (1,0) [0|7] "" XXX
+
+ BO_ 1228 PROPILOT_HUD_INFO_MSG: 8 XXX
+  SG_ NA_HIGH_ACCEL_TEMP : 0|1@0+ (1,0) [0|1] "" XXX
 diff --git a/opendbc/dbc/generator/nissan/nissan_leaf_2018.dbc b/opendbc/dbc/generator/nissan/nissan_leaf_2018.dbc
 index 3376c378..1814812f 100644
 --- a/opendbc/dbc/generator/nissan/nissan_leaf_2018.dbc
@@ -758,10 +854,10 @@ index d70ffab4..180da5a5 100644
              self.last_button_frame = self.frame
 diff --git a/opendbc/sunnypilot/car/nissan/test_nissan.py b/opendbc/sunnypilot/car/nissan/test_nissan.py
 new file mode 100644
-index 00000000..cb2398bc
+index 00000000..8e74d42b
 --- /dev/null
 +++ b/opendbc/sunnypilot/car/nissan/test_nissan.py
-@@ -0,0 +1,223 @@
+@@ -0,0 +1,327 @@
 +"""
 +Copyright (c) 2021-, Haibin Wen, sunnypilot, and a number of other contributors.
 +
@@ -806,15 +902,118 @@ index 00000000..cb2398bc
 +def run(CI, CC, CC_SP, frames, cruise_enabled=True):
 +  CC = CC.as_reader()
 +  sends = []
++  CI.update([(0, [])])
 +  for i in range(frames):
-+    CI.update([])
-+    CI.CS.out.cruiseState.enabled = cruise_enabled
-+    _, can = CI.apply(CC, CC_SP, int(i * 1e7))
++    now = (i + 1) * 10_000_000
++    CI.update([(now, [CanData(0x30F, bytes([8 if cruise_enabled else 0, 0, 0]), 2)])])
++    _, can = CI.apply(CC, CC_SP, now)
 +    sends += can
 +  return sends
 +
 +
 +class TestNissanLeafLongitudinal(unittest.TestCase):
++
++  @parameterized("car_name", LEAFS)
++  def test_hold_release(self, car_name):
++    # Fourth drive: CC stayed active through 8 -> 24 -> 40 -> 8 -> 0.
++    # The last 8 lasted only 70 ms. Never revive the old stopping request.
++    CI = get_interface(car_name, True)
++    CI.update([(0, [])])
++    CC = structs.CarControl(enabled=True, longActive=True)
++    CC.actuators.longControlState = structs.CarControl.Actuators.LongControlState.stopping
++    CC.actuators.accel = -2.0
++    for i, (status, requested, allowed) in enumerate([(8, True, True), (24, True, False), (40, True, False),
++                                                      (8, True, False), (0, False, False), (8, True, False)]):
++      now = (i + 1) * 100_000_000
++      CI.update([(now, [CanData(0x30F, bytes([status, 0, 0]), 2)])])
++      CC.longActive = requested
++      applied, sends = CI.apply(CC.as_reader(), structs.CarControlSP(), now)
++      frames = {addr: dat for addr, dat, bus in sends if bus == 2}
++      self.assertEqual(frames[0x2b0], create_accel_command(3415 if allowed else 2595, i, allowed).dat)
++      self.assertEqual(frames[0x1c3], create_brake_command(659 if allowed else 0, i, allowed, allowed).dat)
++      self.assertEqual(applied.accel, -2.0 if allowed else 0.0)
++
++  @parameterized("status", [None, 0, 9, 12, 24, 40, 136, 255, 8])
++  def test_invalid_or_stale_icc(self, status):
++    CI = get_interface(CAR.NISSAN_LEAF, True)
++    CI.update([(0, [])])
++    msgs = [] if status is None else [CanData(0x30F, bytes([status, 0, 0]), 2)]
++    CI.update([(10_000_000, msgs)])
++    CC = structs.CarControl(enabled=True, longActive=True)
++    CC.actuators.accel = -2.0
++    now = 220_000_000 if status == 8 else 10_000_000
++    _, sends = CI.apply(CC.as_reader(), structs.CarControlSP(), now)
++    frames = {addr: dat for addr, dat, bus in sends if bus == 2}
++    self.assertEqual(frames[0x2b0], create_accel_command(2595, 0, False).dat)
++    self.assertEqual(frames[0x1c3], create_brake_command(0, 0, False, False).dat)
++
++  def test_batched_hold_and_rearm(self):
++    CI = get_interface(CAR.NISSAN_LEAF, True)
++    CI.update([(0, [])])
++    CC = structs.CarControl(enabled=True, longActive=True)
++    CC.actuators.longControlState = structs.CarControl.Actuators.LongControlState.stopping
++    # Even if the last sample is 8, a hold in the same batch inhibits output.
++    # Dropping longActive alone cannot clear it while stock cruise stays on.
++    for i, (statuses, request, enabled) in enumerate([([24, 8], True, False), ([8], False, False),
++                                                     ([8], True, False), ([0], False, False), ([8], False, False)]):
++      now = (i + 1) * 100_000_000
++      msgs = [CanData(0x30F, bytes([s, 0, 0]), 2) for s in statuses]
++      out, _ = CI.update([(now, msgs + [heartbeat(1, i)])])
++      self.assertFalse(out.accFaulted)
++      self.assertEqual(out.cruiseState.enabled, enabled)
++      CC.longActive = request
++      _, sends = CI.apply(CC.as_reader(), structs.CarControlSP(), now)
++      frames = {addr: dat for addr, dat, bus in sends if bus == 2}
++      self.assertEqual(frames[0x1c3], create_brake_command(0, i, False, False).dat)
++      self.assertEqual(frames[0x2b0], create_accel_command(2595, i, False).dat)
++
++  @parameterized("alpha_long", [False, True])
++  def test_hold_is_not_cruise_fault(self, alpha_long):
++    CI = get_interface(CAR.NISSAN_LEAF, alpha_long)
++    CI.update([(0, [])])
++    for i, status in enumerate((8, 24, 40, 8, 0, 8)):
++      msgs = [CanData(0x30F, bytes([status, 0, 0]), 2), heartbeat(1, i)]
++      now = (i + 1) * 100_000_000
++      out, _ = CI.update([(now, msgs)])
++      self.assertFalse(out.accFaulted)
++      self.assertEqual(out.cruiseState.enabled, i == 0 if alpha_long else bool(status & 8))
++      CI.apply(structs.CarControl(longActive=alpha_long and i < 2).as_reader(), structs.CarControlSP(), now)
++
++  @parameterized("car_name", LEAFS)
++  def test_post_hold_requires_new_driver_engagement(self, car_name):
++    # Input is physical bus 0 only. No command or pedal may stand in for a new press.
++    def replay(sequence):
++      ci = get_interface(car_name, True)
++      ci.update([(0, [])])
++      for i, (status, button, gas, brake, bus) in enumerate(sequence):
++        now = (i + 1) * 50_000_000
++        d = bytes([gas, 255 - gas, 0x63, button or 0x20, 0x60 if brake else 0x40, 0, 0x3f, 0xf0])
++        msgs = [heartbeat(1, i), CanData(0x239, d, bus)]
++        if status is not None:
++          msgs.append(CanData(0x30F, bytes([status, 0, 0]), 2))
++        out, _ = ci.update([(now, msgs)])
++        # This fixture only supplies the three messages under test.
++        ci.CS.out.canValid = True
++        _, sends = ci.apply(structs.CarControl().as_reader(), structs.CarControlSP(), now)
++        frames = {a: data for a, data, b in sends if b == 2}
++        self.assertEqual(frames[0x2b0], create_accel_command(2595, i, False).dat)
++        self.assertEqual(frames[0x1c3], create_brake_command(0, i, False, False).dat)
++        yield out.cruiseState.enabled
++
++    hold = (24, 0, 0, False, 0)
++    off = (0, 0, 0, False, 0)
++    on = (8, 0, 0, False, 0)
++    for button in (8, 16):
++      press = (0, button, 0, False, 0)
++      trace = [hold, off, press, off, on, on, on, on]
++      self.assertEqual(list(replay(trace)), [False] * 7 + [True])
++      for attempt in ([off], [press], [off, (0, button, 0, False, 2)], [off, (0, button, 20, False, 0)],
++                      [off, press, (0, 0, 0, True, 0)], [off, press, (0, 2, 0, False, 0)],
++                      [off, press, (40, 0, 0, False, 0)], [off, press] + [off] * 12,
++                      [off, press, on, off], [(24, 0, 10, False, 0), (12, 0, 10, False, 0)],
++                      [off, press, on] + [(None, 0, 0, False, 0)] * 5,
++                      [off, press, (0, 24 - button, 0, False, 0)], [off, (0, 24, 0, False, 0)]):
++        self.assertFalse(any(replay([hold] + attempt + [on] * 5)), attempt)
 +
 +  @parameterized("car_name, alpha_long", [(c, a) for c in CAR for a in (True, False)])
 +  def test_params(self, car_name, alpha_long):
@@ -932,10 +1131,11 @@ index 00000000..cb2398bc
 +  CC.actuators.accel = accel
 +  CC = CC.as_reader()
 +  d = round(-0.796 * car_t + 2067.1)
-+  now, faults = 0, []
++  now, faults = 1, []
 +  CI.update([(now, [])])  # the parsers pick up a message from the second update on (first use subscribes it)
 +  for i in range(frames):
-+    msgs = [packer.make_can_msg("WHEEL_SPEEDS_REAR", 0, {"WHEEL_SPEED_RR": 36, "WHEEL_SPEED_RL": 36}),   # 36 km/h
++    msgs = [CanData(0x30F, b"\x08\x00\x00", 2),
++            packer.make_can_msg("WHEEL_SPEEDS_REAR", 0, {"WHEEL_SPEED_RR": 36, "WHEEL_SPEED_RL": 36}),   # 36 km/h
 +            packer.make_can_msg("WHEEL_SPEEDS_FRONT", 0, {"WHEEL_SPEED_FR": 36, "WHEEL_SPEED_FL": 36}),
 +            packer.make_can_msg("PROPULSION_FEEDBACK", feedback_bus(car_name), {"D": d})]
 +    if gw_status(i) is not None:

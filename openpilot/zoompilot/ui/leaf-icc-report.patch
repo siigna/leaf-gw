@@ -1,0 +1,201 @@
+diff --git a/openpilot/cereal/custom.capnp b/openpilot/cereal/custom.capnp
+index 6737b2f0f1..fb05c823bf 100644
+--- a/openpilot/cereal/custom.capnp
++++ b/openpilot/cereal/custom.capnp
+@@ -772,6 +772,16 @@ struct CarStateZP @0xc879af11c43cb400 {
+   # Why the radar race's monitor (Mazda carstate update_race) says the race is lost, while it does: the PCM's
+   # radar-cruise inhibit, its echo showing the radar's command, or a frozen echo. none otherwise and on other cars.
+   raceLost @9 :RaceLost;
++  # Display only. Stock Nissan status is independent of the openpilot engagement gate.
++  leafIcc @10 :LeafIcc;
++
++  struct LeafIcc {
++    present @0 :Bool;
++    status @1 :UInt16 = 256;  # raw 0x30F byte 0, or 256 for missing/mixed samples
++    sampleMonoTime @2 :UInt64;
++    activeSince @3 :UInt64;
++    blocked @4 :Bool;
++  }
+ 
+   struct CoastModel {
+     # a known gear: the line below means something
+diff --git a/openpilot/selfdrive/ui/sunnypilot/mici/onroad/long_indicator.py b/openpilot/selfdrive/ui/sunnypilot/mici/onroad/long_indicator.py
+index fc5e54530f..84c8b2f50d 100644
+--- a/openpilot/selfdrive/ui/sunnypilot/mici/onroad/long_indicator.py
++++ b/openpilot/selfdrive/ui/sunnypilot/mici/onroad/long_indicator.py
+@@ -9,14 +9,45 @@ car is 31 tall, the middle bar 9) start on a half pixel and blur across two rows
+ the nearest pixel. The lead car lights from the planner's lead, held like the dash's (lead_shown.py).
+ """
+ import math
++import time
+ 
+ import raylib_nb as rl
+ 
+ from openpilot.selfdrive.ui.mici.onroad.long_indicator import LongIndicator
+ from openpilot.selfdrive.ui.ui_state import ui_state
++from openpilot.sunnypilot.selfdrive.car.leaf_icc import FRESH_NS, leaf_labels
++from openpilot.system.ui.lib.application import FontWeight, gui_app
++from openpilot.system.ui.lib.text_measure import measure_text_cached
+ 
+ 
+ class LongIndicatorSP(LongIndicator):
++  def _render(self, rect: rl.Rectangle) -> None:
++    super()._render(rect)
++    if not (self._should_draw and ui_state.started and ui_state.received_since_started('carStateSP')):
++      return
++    sm = ui_state.sm
++    report = sm['carStateSP'].zoompilot.leafIcc
++    if not report.present:
++      return
++    now = time.monotonic_ns()
++    requested = None
++    if (ui_state.received_since_started('carControl') and sm.valid['carControl'] and sm.alive['carControl']
++        and 0 <= now - sm.logMonoTime['carControl'] < FRESH_NS):
++      requested = sm['carControl'].longActive
++    labels = leaf_labels(report, now, requested) if sm.valid['carStateSP'] and sm.alive['carStateSP'] else ('ICC ?', 'OP ?')
++    if labels is None:
++      return
++    font = gui_app.font(FontWeight.BOLD)
++    # Fit between the driver icon, distance bars and steering wheel on the 72 px panel.
++    for text, y in zip(labels, (71, 169), strict=True):
++      bounds = measure_text_cached(font, text, 16)
++      size = max(1, int(16 * min(1, (rect.width - 4) / max(1, bounds.x), 16 / max(1, bounds.y))))
++      bounds = measure_text_cached(font, text, size)
++      pos = rl.Vector2(round(rect.x + (rect.width - bounds.x) / 2), round(rect.y + y - bounds.y / 2))
++      rl.draw_rectangle_rounded(rl.Rectangle(rect.x, rect.y + y - 8, rect.width, 16), 0.2, 4, rl.Color(0, 0, 0, 210))
++      color = rl.Color(255, 191, 77, 255) if text.endswith(('?', 'BLK')) else rl.WHITE
++      rl.draw_text_ex(font, text, pos, size, 0, color)
++
+   def set_has_lead(self, _model_lead: bool):
+     # the held planner lead in place of the model renderer's lead bars, which light on a raw 0.5 probability
+     super().set_has_lead(ui_state.lead_shown)
+diff --git a/openpilot/sunnypilot/selfdrive/car/card_ext.py b/openpilot/sunnypilot/selfdrive/car/card_ext.py
+index 48f376717c..12236b8c9f 100644
+--- a/openpilot/sunnypilot/selfdrive/car/card_ext.py
++++ b/openpilot/sunnypilot/selfdrive/car/card_ext.py
+@@ -8,6 +8,7 @@ from opendbc.car import structs
+ from opendbc.sunnypilot.car.stock_ecu import StockEcuState
+ from openpilot.cereal import custom
+ from openpilot.common.params import Params
++from openpilot.sunnypilot.selfdrive.car.leaf_icc import LeafIccReport
+ from openpilot.sunnypilot.selfdrive.car.race_read import RaceRead
+ from openpilot.sunnypilot.selfdrive.car.stock_ecu_handback import StockEcuHandBackServer
+ 
+@@ -96,6 +97,7 @@ class CardExt:
+     # brand-specific is read here. The hand-back server answers the lifecycle's requests off it.
+     self.controller = CI.CC
+     self.car_state = CI.CS
++    self.leaf_icc = LeafIccReport() if CP.openpilotLongitudinalControl and hasattr(CI.CS, 'gw_icc_blocked') else None
+     self.handback = StockEcuHandBackServer(params)
+     # A controller racing the stock radar's frames (`radar_race`) has the panda measure where the receiver reads
+     # them. Built before card signals pandad, which hands the panda the read an earlier drive measured.
+@@ -126,6 +128,8 @@ class CardExt:
+     fill_angle_eps(CS_SP.zoompilot.angleEps, self.car_state, self.controller)
+     # the PCM's coast line, on the brands whose carstate models it (logged only)
+     fill_coast_model(CS_SP.zoompilot.coastModel, self.car_state)
++    if self.leaf_icc is not None:
++      self.leaf_icc.fill(CS_SP.zoompilot, self.car_state, CS.canValid)
+ 
+   @property
+   def stock_ecu_state(self) -> StockEcuState:
+diff --git a/openpilot/sunnypilot/selfdrive/car/leaf_icc.py b/openpilot/sunnypilot/selfdrive/car/leaf_icc.py
+new file mode 100644
+index 0000000000..c30bdb7869
+--- /dev/null
++++ b/openpilot/sunnypilot/selfdrive/car/leaf_icc.py
+@@ -0,0 +1,41 @@
++"""Read-only Leaf status. Never feed display state into engagement or cancel logic."""
++
++FRESH_NS = 200_000_000
++
++
++class LeafIccReport:
++  def __init__(self):
++    self.last_ts = 0
++    self.active_since = 0
++
++  def fill(self, zp, state, valid: bool) -> None:
++    if not hasattr(state, 'gw_icc_blocked'):
++      return
++    report = zp.leafIcc
++    report.present = True
++    report.blocked = state.gw_icc_blocked
++    ts = state.icc_ts if valid else 0
++    status = state.icc_status if ts and state.icc_status is not None else 256
++    if status != 8:
++      self.active_since = 0
++    elif not self.active_since or not 0 <= ts - self.last_ts < FRESH_NS:
++      self.active_since = ts
++    self.last_ts = ts
++    report.status = status
++    report.sampleMonoTime = ts
++    report.activeSince = self.active_since
++
++
++def leaf_labels(report, now: int, requested: bool | None) -> tuple[str, str] | None:
++  if not report.present:
++    return None
++  ts = report.sampleMonoTime
++  if not ts or not 0 <= now - ts < FRESH_NS:
++    return 'ICC ?', 'OP ?'
++  # A single active frame was also seen during cancellation. Wait for distinct
++  # samples spanning at least 100 ms; UI refreshes cannot qualify the signal.
++  icc = {0: 'ICC OFF', 24: 'ICC HOLD'}.get(report.status, 'ICC ?')
++  if report.status == 8 and report.activeSince and ts - report.activeSince >= 100_000_000:
++    icc = 'ICC ON'
++  op = 'OP ?' if requested is None else ('OP REQ' if requested else 'OP OFF')
++  return icc, 'OP BLK' if report.blocked else op
+diff --git a/openpilot/sunnypilot/selfdrive/car/tests/test_leaf_icc.py b/openpilot/sunnypilot/selfdrive/car/tests/test_leaf_icc.py
+new file mode 100644
+index 0000000000..2bffb061ab
+--- /dev/null
++++ b/openpilot/sunnypilot/selfdrive/car/tests/test_leaf_icc.py
+@@ -0,0 +1,48 @@
++from types import SimpleNamespace as NS
++
++from openpilot.cereal import custom
++from openpilot.sunnypilot.selfdrive.car.leaf_icc import LeafIccReport, leaf_labels
++
++
++def sample(report, ms, status, blocked=True, requested=False, valid=True):
++  msg = custom.CarStateZP.new_message()
++  now = ms * 1_000_000
++  report.fill(msg, NS(icc_ts=now, icc_status=status, gw_icc_blocked=blocked), valid)
++  with custom.CarStateZP.from_bytes(msg.to_bytes()) as reader:
++    return leaf_labels(reader.leafIcc, now, requested)
++
++
++def test_stock_restart_while_openpilot_is_blocked():
++  report = LeafIccReport()
++  assert sample(report, 100, 24) == ('ICC HOLD', 'OP BLK')
++  for ms, status in [(110, 28), (130, 12), (300, 8), (399, 8)]:
++    assert sample(report, ms, status) == ('ICC ?', 'OP BLK')
++  assert sample(report, 400, 8) == ('ICC ON', 'OP BLK')
++  assert sample(report, 500, 8, False) == ('ICC ON', 'OP OFF')
++  assert sample(report, 600, 8, False, True) == ('ICC ON', 'OP REQ')
++  assert sample(report, 700, 8, False, None) == ('ICC ON', 'OP ?')
++
++
++def test_warning_does_not_show_restart():
++  report = LeafIccReport()
++  for ms, status in [(100, 24), (200, 40), (300, 8), (350, 8), (370, 0)]:
++    icc, op = sample(report, ms, status, requested=True)
++    assert icc != 'ICC ON' and op == 'OP BLK'
++  assert icc == 'ICC OFF'
++
++
++def test_unknown_and_missing_are_not_off():
++  report = LeafIccReport()
++  msg = custom.CarStateZP.new_message()
++  report.fill(msg, NS(), True)
++  assert leaf_labels(msg.leafIcc, 1, False) is None
++  state = NS(icc_ts=100_000_000, icc_status=8, gw_icc_blocked=False)
++  report.fill(msg, state, True)
++  for now in (99_000_000, 250_000_000, 300_000_000):
++    assert leaf_labels(msg.leafIcc, now, True)[0] == 'ICC ?'
++  assert sample(report, 400, 8)[0] == 'ICC ?'
++  assert sample(report, 500, 8)[0] == 'ICC ON'
++  assert sample(report, 510, 8, valid=False) == ('ICC ?', 'OP ?')
++  assert sample(report, 520, 8)[0] == 'ICC ?'
++  assert sample(report, 540, None)[0] == 'ICC ?'
++  assert sample(report, 560, 255)[0] == 'ICC ?'

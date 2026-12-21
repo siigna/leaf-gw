@@ -110,7 +110,7 @@ def gateway_longitudinal(accel, long_active, stopping, v_ego, v_ego_stopping=V_E
   else:
     command = PROPILOT_INACTIVE_RAW
   pressure = round(max(0.0, PROPILOT_ACCEL_MIN - accel) * BRAKE_GAIN) if brake_mode else 0
-  if stopping and v_ego < v_ego_stopping:
+  if long_active and stopping and v_ego < v_ego_stopping:
     pressure = BRAKE_MAX
   pressure = int(_clip(pressure, 0, BRAKE_MAX))
   return command, pressure, bool(long_active), bool(brake_mode)

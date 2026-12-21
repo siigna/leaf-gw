@@ -106,19 +106,62 @@ From 107 stock segments of 31 cars in comma's public `commaCarSegments`
 `0x1C3` byte 5 bit 2 is what `leaf_1c3_encode()` calls `brake_mode`, and the
 gateway already sets it whenever it substitutes a friction request
 (`gw_engine.c`: `leaf_1c3_encode(out, chosen, chosen > 0, chosen > 0, ...)`).
-So if the CCM lights the lamps from this bit, leaf-gw lights them when
-openpilot brakes with the friction brakes, as stock does.
+The [fourth drive](rev-a-first-run.md) found no lamp indication in 152
+moving friction samples. Setting that bit alone did not reproduce stock
+behaviour. The parked pedal check confirmed the indication for manual
+braking only. Treat gateway braking as unlit and unsuitable for road use.
 
-**That "if" is open.** The logs can't tell the two possibilities apart: the
-CCM lighting the lamps from the bit (the manual's first row), or the ADAS
-unit's own relay output lighting them (the third row) while the bit merely
-goes along. In the second case our lamps stay dark, since the ADAS unit isn't
-the one braking. djh20's dark lamps point that way only if his `0x1C3` had the
-bit set, which we don't know. The test: gateway inline on the bench car,
-substituting a friction request while stock asks for none, and watch the lamps
-(or `0x35D` byte 4 bit 4). If they stay dark, the fix is hardware: a low-side
-output on the board in parallel with the ADAS unit's relay-drive terminal
-(0 V operates it), a rev B candidate.
+### Moving braking and stationary hold in the stock logs
+
+Rechecked all 107 segments (31 device IDs) at each `0x1C3`, using the latest
+pedal, rear wheel speed, lamp and `0x2B0` signals no older than 100 ms. That
+left 625,551 samples. The rows below exclude pedal presses. Counts are CAN
+samples, not independent stops or observations of the physical lights.
+
+| Condition | Lamp status on | Segments |
+|---|---:|---:|
+| Above 1 km/h, `0x2B0` active, positive pressure request, `0x30F` byte 0 = 8 | 5,477 / 5,836 | 11 |
+| Same, after 1 s continuous | 397 / 397 | 5 |
+| After 1 s continuous, without requiring a fresh `0x30F` or a particular status value | 3,996 / 3,996 | 9 |
+| Stopped, `0x2B0` inactive, status 24, positive pressure request | 70 / 70 | 3 |
+| Stopped, `0x2B0` inactive, status 24, zero pressure request | 4,202 / 4,202 | 6 |
+| Above 1 km/h, `0x2B0` inactive, status 0, zero pressure request and brake mode clear, after 1 s continuous | 9,908 / 73,877 | 67 |
+
+Status, where required, also expires after 100 ms. Continuous windows restart
+on a missing condition, a gap over 30 ms or a segment boundary. The last row
+cannot be attributed to e-Pedal without an independent indication of its state.
+
+In 22 moving, active, pedal-free runs starting with a rise from zero requested
+pressure and the lamp initially off, the first lamp indication followed the
+rise by 70–191 ms (median 175 ms; no `0x30F` filter). This measures from the
+pressure request, not the later brake-mode edge discussed above.
+
+In three pedal-free stops status changed from 8 to 24 about 3.03–3.04 s
+after rear wheel speed reached zero. Requested pressure reached zero another
+240–250 ms later. Brake mode and lamp status stayed set. Zero **requested**
+pressure does not establish release of the physical brakes. A lamp design
+based only on positive pressure would miss the hold; these data do not say
+which relay carried it.
+
+Local analysis: `lamp_windows.py` extracts the signals; `lamp_report.py`
+summarizes the resulting `lamp_windows.npz`.
+
+### Stop-lamp wiring
+
+The 2018 Leaf NAM wiring manual (January 2020, printed pp. 84, 132–133)
+shows more on the driver assistance sheets than on the stop lamp sheet:
+
+- The pedal switch E102, ICC brake hold relay E55 and ADA2 brake relay E71
+  feed the same stop-lamp circuit at joint connector E51. They are separate
+  paths; seeing the pedal light the lamps does not test either relay.
+- ADAS connector M2 terminal 17 controls E55. The ADAS physical values table
+  gives 10–16 V idle and approximately 0 V operated. The chassis control
+  module controls E71 separately. The logs do not measure either coil.
+- The [rev A connector](../hardware/board/SPEC.md#the-18-pin-connector)
+  carries neither relay control. The board's coil driver is dedicated to
+  CAN bypass and termination. Direct relay control would need new hardware
+  and a harness connection. The diagram does not establish that a parallel
+  driver is compatible with the factory output or its diagnostics.
 
 Two smaller differences from stock either way: we set the bit at the same
 moment as the request and drop it with the request, where stock is 110 ms

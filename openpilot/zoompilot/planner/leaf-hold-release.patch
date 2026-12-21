@@ -1,0 +1,81 @@
+diff --git a/openpilot/sunnypilot/selfdrive/controls/lib/longitudinal_planner.py b/openpilot/sunnypilot/selfdrive/controls/lib/longitudinal_planner.py
+index 3568794d6c..38ed740c56 100644
+--- a/openpilot/sunnypilot/selfdrive/controls/lib/longitudinal_planner.py
++++ b/openpilot/sunnypilot/selfdrive/controls/lib/longitudinal_planner.py
+@@ -219,6 +219,7 @@ class LongitudinalPlannerSP:
+     return self.radar_stop.update(v_ego, sm['carState'].aEgo, sm['radarState'], sm['modelV2'].leadsV3)
+ 
+   def update(self, sm: messaging.SubMaster) -> None:
++    self.stop_hold.set_release_context(self.CP, sm['carState'], sm['carControl'].longActive)
+     self._update_curve_speed()
+ 
+     self.events_sp.clear()
+diff --git a/openpilot/sunnypilot/selfdrive/controls/lib/stop_hold.py b/openpilot/sunnypilot/selfdrive/controls/lib/stop_hold.py
+index 9cd71b9bd4..5ed00e1fce 100644
+--- a/openpilot/sunnypilot/selfdrive/controls/lib/stop_hold.py
++++ b/openpilot/sunnypilot/selfdrive/controls/lib/stop_hold.py
+@@ -4,6 +4,7 @@ Copyright (c) 2021-, sunnypilot, and a number of other contributors.
+ This file is part of sunnypilot and is licensed under the MIT License.
+ See the LICENSE.md file in the root directory for more details.
+ """
++from opendbc.car.nissan.values import CAR as NISSAN
+ from openpilot.common.realtime import DT_MDL
+ 
+ RELEASE_DEBOUNCE_FRAMES = round(0.1 / DT_MDL)
+@@ -13,8 +14,17 @@ class StopHold:
+   def __init__(self):
+     self.should_stop = False
+     self.release_frames = 0
++    self.confirm_release = False
++
++  def set_release_context(self, CP, CS, active: bool) -> None:
++    # At a Leaf standstill two clear model frames followed by stop briefly
++    # dropped the hold request to zero. Require one more clear planner update.
++    self.confirm_release = (CP.openpilotLongitudinalControl and CP.carFingerprint in (NISSAN.NISSAN_LEAF, NISSAN.NISSAN_LEAF_IC)
++                            and active and CS.canValid and CS.cruiseState.enabled and CS.standstill
++                            and not CS.gasPressed and not CS.brakePressed)
+ 
+   def update(self, should_stop: bool) -> bool:
+     self.release_frames = 0 if should_stop else self.release_frames + 1
+-    self.should_stop = should_stop or (self.should_stop and self.release_frames < RELEASE_DEBOUNCE_FRAMES)
++    required = RELEASE_DEBOUNCE_FRAMES + int(self.confirm_release)
++    self.should_stop = should_stop or (self.should_stop and self.release_frames < required)
+     return self.should_stop
+diff --git a/openpilot/sunnypilot/selfdrive/controls/lib/tests/test_leaf_release.py b/openpilot/sunnypilot/selfdrive/controls/lib/tests/test_leaf_release.py
+new file mode 100644
+index 0000000000..85fde7b812
+--- /dev/null
++++ b/openpilot/sunnypilot/selfdrive/controls/lib/tests/test_leaf_release.py
+@@ -0,0 +1,32 @@
++from types import SimpleNamespace as NS
++
++import pytest
++from opendbc.car.nissan.values import CAR
++from openpilot.sunnypilot.selfdrive.controls.lib.stop_hold import StopHold
++
++
++def run(raw, fingerprint=CAR.NISSAN_LEAF, active=True, **overrides):
++  cp = NS(carFingerprint=fingerprint, openpilotLongitudinalControl=True)
++  cs = NS(standstill=True, gasPressed=False, brakePressed=False, canValid=True, cruiseState=NS(enabled=True))
++  vars(cs).update(overrides)
++  hold = StopHold()
++  result = []
++  for stop in raw:
++    hold.set_release_context(cp, cs, active)
++    result.append(hold.update(bool(stop)))
++  return result
++
++
++@pytest.mark.parametrize('leaf', [CAR.NISSAN_LEAF, CAR.NISSAN_LEAF_IC])
++def test_leaf_release_pulses(leaf):
++  # Fourth drive: two clear model samples, one stop, two clear, then stop again.
++  assert run([1, 0, 0, 1, 0, 0, 1], leaf) == [True] * 7
++  assert run([1, 0, 0, 0, 0, 1], leaf) == [True, True, True, False, False, True]
++  assert not any(run([0, 0, 0], leaf))
++
++
++@pytest.mark.parametrize('kwargs', [dict(active=False), dict(gasPressed=True), dict(brakePressed=True),
++                                    dict(standstill=False), dict(cruiseState=NS(enabled=False)), dict(canValid=False),
++                                    dict(fingerprint=CAR.NISSAN_ROGUE)])
++def test_no_extra_hold_outside_active_leaf_standstill(kwargs):
++  assert run([1, 0, 0], **kwargs) == [True, True, False]
