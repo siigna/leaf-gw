@@ -54,13 +54,18 @@ bool gw_op_present(const gw_state *s, uint32_t now_ms);
 /* Handing back. While openpilot holds the car slower than ICC's set speed, ICC
  * winds its own request up toward full acceleration (T 2057 against 2777 on the
  * wire in the third engagement). When openpilot stops asking for more slowing,
- * for any reason including going silent, stock's request is not passed in one
- * step: the wire moves toward it by at most GW_HANDBACK_STEP per 0x2B0 frame
- * (100 Hz), 100 counts/s, the 90th percentile of stock's own moves toward
- * acceleration over 100 ms in 60 fleet logs (99th: 350 counts/s). Only that
- * direction is limited and only while stock's frame is active: a stock request
- * for more slowing, the brake marker and an ICC that switched off pass at once.
- * openpilot's own requests are not slowed by this. PROVISIONAL, not driven. */
+ * for any reason including going silent, stock's request for ACCELERATION is not
+ * passed in one step. The wire drops to the idle request (2595, no slowing) at
+ * once, as stock does when it releases its own braking, and from there moves
+ * toward stock's request by at most GW_HANDBACK_STEP per 0x2B0 frame (100 Hz):
+ * 100 counts/s, the 90th percentile of stock's own moves toward acceleration
+ * over 100 ms in 60 fleet logs (99th: 350 counts/s). Only while stock's frame is
+ * active: a stock request at or above idle, the brake marker and an ICC that
+ * switched off pass at once. openpilot's own requests are not slowed by this.
+ * (The first version ramped down from whatever was on the wire, including the
+ * 3415 brake marker, which is not a point on the scale: on the fourth drive it
+ * asked for strong regen for 6 s after the driver pressed the accelerator.)
+ * PROVISIONAL rate. */
 #define GW_HANDBACK_STEP 1
 bool gw_handing_back(const gw_state *s, uint32_t now_ms);
 

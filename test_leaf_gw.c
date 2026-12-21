@@ -353,11 +353,12 @@ static void handback_scenarios(uint32_t b, bool silent) {
         if (!silent) { op_accel(&s, t, LEAF_2B0_IDLE, false, n); op_brake(&s, t, 0, false, n); }
         int w = wire(&s, t, 2057, true);
         if (w == 2057) break;
+        if (n == 0) prev = LEAF_2B0_IDLE;        /* the slowing goes at once; only acceleration is stepped in */
         EQ(w, prev - GW_HANDBACK_STEP);          /* one step per frame, never a jump */
         CHECK(gw_handing_back(&s, t));           /* the request copy stays ours meanwhile */
         prev = w;
     }
-    EQ(n, (2777 - 2057) / GW_HANDBACK_STEP - 1);
+    EQ(n, (LEAF_2B0_IDLE - 2057) / GW_HANDBACK_STEP - 1);
     EQ(prev, 2057 + GW_HANDBACK_STEP);
     CHECK(!gw_handing_back(&s, t));
     EQ(wire(&s, t + 10, 2057, true), 2057);      /* and it is over: stock's frames pass untouched */
@@ -373,7 +374,7 @@ static void handback_scenarios(uint32_t b, bool silent) {
     gw_init(&s, 50); t = b;
     op_accel(&s, t, 2700, true, 0); op_brake(&s, t, 0, false, 0);
     EQ(wire(&s, t, 2100, true), 2700);
-    for (int i = 1; i <= 8; i++) EQ(wire(&s, t + 10 * i, 2100, true), 2700 - (i <= 5 ? 0 : (i - 5) * GW_HANDBACK_STEP));
+    for (int i = 1; i <= 8; i++) EQ(wire(&s, t + 10 * i, 2100, true), i <= 5 ? 2700 : LEAF_2B0_IDLE - (i - 5) * GW_HANDBACK_STEP);
     EQ(wire(&s, t + 90, 2900, true), 2900);       /* stock brakes harder: untouched */
     EQ(wire(&s, t + 100, 2100, true), 2100);      /* the hand-back ended there */
 
@@ -389,6 +390,24 @@ static void handback_scenarios(uint32_t b, bool silent) {
         else        EQ(wire(&s, t, LEAF_2B0_IDLE, false), LEAF_2B0_IDLE);
         CHECK(!gw_handing_back(&s, t));
     }
+
+    /* fourth drive: holding the car stopped on the brake marker, driver presses the accelerator, openpilot
+     * goes inactive, stock sits at an active idle request: nothing is held back */
+    gw_init(&s, 50); t = b;
+    for (int i = 0; i < 5; i++, t += 10) {
+        op_accel(&s, t, LEAF_2B0_BRAKE, true, i); op_brake(&s, t, 659, true, i);
+        EQ(wire(&s, t, 2475, true), LEAF_2B0_BRAKE);
+    }
+    op_accel(&s, t, LEAF_2B0_IDLE, false, 5); op_brake(&s, t, 0, false, 5);
+    EQ(wire(&s, t, LEAF_2B0_IDLE, true), LEAF_2B0_IDLE);
+    CHECK(!gw_handing_back(&s, t));
+    /* ... and with stock wanting acceleration, the marker is not where the steps start */
+    gw_init(&s, 50); t = b;
+    op_accel(&s, t, LEAF_2B0_BRAKE, true, 0); op_brake(&s, t, 659, true, 0);
+    EQ(wire(&s, t, 2400, true), LEAF_2B0_BRAKE);
+    op_accel(&s, t + 10, LEAF_2B0_IDLE, false, 1); op_brake(&s, t + 10, 0, false, 1);
+    EQ(wire(&s, t + 10, 2400, true), LEAF_2B0_IDLE - GW_HANDBACK_STEP);
+    EQ(wire(&s, t + 20, 2400, true), LEAF_2B0_IDLE - 2 * GW_HANDBACK_STEP);
 
     /* openpilot's own move toward acceleration is not slowed while it is active */
     gw_init(&s, 50); t = b;

@@ -88,8 +88,10 @@ gw_action gw_on_adas_frame(gw_state *s, uint32_t now_ms,
     int stock_c = leaf_2b0_command(in);
     int chosen = leaf_arb_command(m, s->op_command, s->op_accel_active, stock_c);   /* stock_c when passing through */
     if (!gw_handing_back(s, now_ms)) s->ramp = false; /* 0x2B0 stopped for a while: nothing to hand back */
-    if (s->ramp && chosen == stock_c && leaf_2b0_active(in) && stock_c < s->ramp_cmd - GW_HANDBACK_STEP) {
-        chosen = s->ramp_cmd - GW_HANDBACK_STEP;      /* stock wants more acceleration than one step allows */
+    /* handing back: slowing is dropped at once (as stock itself does), acceleration comes in a step at a time */
+    int from = s->ramp_cmd < LEAF_2B0_IDLE ? s->ramp_cmd : LEAF_2B0_IDLE;
+    if (s->ramp && chosen == stock_c && leaf_2b0_active(in) && stock_c < from - GW_HANDBACK_STEP) {
+        chosen = from - GW_HANDBACK_STEP;             /* stock wants more acceleration than one step allows */
     }
     if (chosen == stock_c) {                          /* stock's own request -> untouched */
         s->ramp = false;

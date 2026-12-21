@@ -295,13 +295,38 @@ speed, ICC's own request winds up to full acceleration (T 2057 here). While
 openpilot is active the car gets openpilot's request, so nothing happens; but
 if openpilot stops commanding with ICC still engaged (it disengages alone,
 its process dies, its frames go stale), the gateway would pass stock's
-request in one step. The gateway now hands back gradually instead: the wire
-moves toward stock's request by one count per frame (100 counts/s, the 90th
+request in one step. The gateway now hands back gradually instead: slowing
+is dropped at once, and from the idle request the wire moves toward stock's
+request for acceleration by one count per frame (100 counts/s, the 90th
 percentile of stock's own moves toward acceleration over 100 ms in 60 fleet
-logs), only in that direction and only while ICC is active, so a stock
-request for more slowing, the brake marker and an ICC that has switched off
-still pass at once. It keeps sending the request copy meanwhile. Host-tested
-on this scenario; not driven.
+logs), only while ICC is active. A stock request at or above idle, the brake
+marker and an ICC that has switched off pass at once. It keeps sending the
+request copy meanwhile.
+
+## Fourth drive: openpilot stops the car
+
+Same setup, gateway firmware with the first version of the hand-back
+(`gwrec7.log`). One engagement of 126 s, no counter gaps, never two request
+copies, ICC engaged throughout.
+
+- **The gateway carried openpilot's request for 105 s**, up to 1358 counts
+  from stock's.
+- **openpilot brought the car to a stop three times**, with friction:
+  pressure up to 195 while slowing from 28 km/h, then 659 held at standstill
+  under the brake marker. Stock ICC was asking for acceleration (T 2057) or
+  holding 2475 meanwhile.
+- **The stop lamps were dark for all of it**: 0 of the 152 samples with a
+  friction request above 1 km/h had the lamp status bit. It came on only at
+  the third stop, once stock ICC itself went to its brake marker and hold.
+  As the friction-channel run predicted; it rules this out on the road
+  until the board can light the lamps.
+- **The first hand-back was wrong.** At the first stop the driver pressed the
+  accelerator, openpilot went inactive, and the gateway stepped down from the
+  3415 brake marker one count per frame. The marker is not a point on the
+  scale, so the car was asked for strong regen for 6 s (the echo read 2700
+  to 2760) and slowed from 8 to 3 km/h after the driver lifted. Fixed as
+  described above: slowing now goes at once. That fix is host-tested against
+  this case and not driven.
 
 ## What this shows, and what it doesn't
 
