@@ -27,6 +27,8 @@ typedef struct {
     uint32_t timeout_ms;        /* stale-command fail-open threshold      */
     uint32_t accel_ms, brake_ms;      /* arrival of the last valid 0x2B0 / 0x1C3 */
     bool     accel_seen, brake_seen;
+    bool     icc_active;        /* the ADAS unit's last valid 0x2B0 was an active one */
+    uint32_t icc_ms;            /* ... and when it arrived                          */
     bool     ramp;              /* handing 0x2B0 back to stock (see GW_HANDBACK_STEP) */
     int      ramp_cmd;          /* the last request we put on the wire           */
     uint32_t ramp_ms;           /* ... and when                                   */
@@ -88,7 +90,11 @@ typedef enum { GW_FORWARD = 0, GW_SUBSTITUTE = 1 } gw_action;
 /* Decide what to emit toward the chassis for a frame from the ADAS side.
  * `id` is the frame's CAN id, `in` its 8 bytes. On GW_FORWARD the frame is
  * passed through unchanged (out == in). On GW_SUBSTITUTE, out holds the frame
- * to send instead. Frames other than 0x1C3/0x2B0 always forward. */
+ * to send instead. Frames other than 0x1C3/0x2B0 always forward.
+ * Nothing is substituted unless stock ICC is itself controlling: an inactive
+ * 0x2B0 from the ADAS unit passes untouched, and so does 0x1C3 unless an active
+ * 0x2B0 arrived within timeout_ms. (Fourth drive: 8 s of openpilot's brake hold
+ * over inactive stock frames ended in a malfunction warning on the dash.) */
 gw_action gw_on_adas_frame(gw_state *s, uint32_t now_ms,
                            uint32_t id, const uint8_t in[8], uint8_t out[8]);
 

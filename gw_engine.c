@@ -73,6 +73,7 @@ gw_action gw_on_adas_frame(gw_state *s, uint32_t now_ms,
 
     if (id == LEAF_ID_BRAKE) {
         if (m == LEAF_PASSTHROUGH) return GW_FORWARD;
+        if (!s->icc_active || (uint32_t)(now_ms - s->icc_ms) > s->timeout_ms) return GW_FORWARD;   /* ICC is not controlling */
         if (!leaf_1c3_valid(in)) return GW_FORWARD;   /* don't touch a frame we can't trust */
         int stock_p = leaf_1c3_pressure(in);
         bool stock_a = leaf_1c3_active(in);
@@ -85,12 +86,14 @@ gw_action gw_on_adas_frame(gw_state *s, uint32_t now_ms,
 
     /* LEAF_ID_ACCEL */
     if (!leaf_2b0_valid(in)) return GW_FORWARD;
+    s->icc_active = leaf_2b0_active(in); s->icc_ms = now_ms;
+    if (!s->icc_active) { s->ramp = false; return GW_FORWARD; }   /* ICC is not controlling: nothing of ours */
     int stock_c = leaf_2b0_command(in);
     int chosen = leaf_arb_command(m, s->op_command, s->op_accel_active, stock_c);   /* stock_c when passing through */
     if (!gw_handing_back(s, now_ms)) s->ramp = false; /* 0x2B0 stopped for a while: nothing to hand back */
     /* handing back: slowing is dropped at once (as stock itself does), acceleration comes in a step at a time */
     int from = s->ramp_cmd < LEAF_2B0_IDLE ? s->ramp_cmd : LEAF_2B0_IDLE;
-    if (s->ramp && chosen == stock_c && leaf_2b0_active(in) && stock_c < from - GW_HANDBACK_STEP) {
+    if (s->ramp && chosen == stock_c && stock_c < from - GW_HANDBACK_STEP) {
         chosen = from - GW_HANDBACK_STEP;             /* stock wants more acceleration than one step allows */
     }
     if (chosen == stock_c) {                          /* stock's own request -> untouched */

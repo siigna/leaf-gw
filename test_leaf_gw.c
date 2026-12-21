@@ -129,6 +129,13 @@ static void test_arbitration(void) {
     EQ(leaf_arb_pressure(LEAF_ACTIVE, 300, true, 50, true), 300);
 }
 
+/* stock ICC controlling: an active 0x2B0 from the ADAS unit at t (idle request) */
+static void icc_on(gw_state *s, uint32_t t) {
+    uint8_t in[8], out[8];
+    leaf_2b0_encode(in, LEAF_2B0_IDLE, true, 0);
+    (void)gw_on_adas_frame(s, t, LEAF_ID_ACCEL, in, out);
+}
+
 static void test_engine(void) {
     gw_state s;
     uint8_t out[8];
@@ -142,7 +149,17 @@ static void test_engine(void) {
     /* engaged, op wants comfort braking, stock idle -> substitute op pressure */
     gw_init(&s, 50);
     gw_set_op(&s, 1000, true, true, 200, false, 0);
-    CHECK(gw_on_adas_frame(&s, 1000, LEAF_ID_BRAKE, IDLE_1C3, out) == GW_SUBSTITUTE);
+    CHECK(gw_on_adas_frame(&s, 1000, LEAF_ID_BRAKE, IDLE_1C3, out) == GW_FORWARD);   /* ICC not seen active: untouched */
+    CHECK(memcmp(out, IDLE_1C3, 8) == 0);
+    icc_on(&s, 1000);
+    gw_set_op(&s, 1040, true, true, 200, false, 0);
+    CHECK(gw_on_adas_frame(&s, 1051, LEAF_ID_BRAKE, IDLE_1C3, out) == GW_FORWARD);   /* the active 0x2B0 is 51 ms old */
+    icc_on(&s, 1040);
+    CHECK(gw_on_adas_frame(&s, 1040, LEAF_ID_ACCEL, IDLE_2B0, out) == GW_FORWARD);   /* ICC switches off */
+    CHECK(gw_on_adas_frame(&s, 1041, LEAF_ID_BRAKE, IDLE_1C3, out) == GW_FORWARD);   /* ... and takes 0x1C3 with it */
+    CHECK(memcmp(out, IDLE_1C3, 8) == 0);
+    icc_on(&s, 1042);
+    CHECK(gw_on_adas_frame(&s, 1042, LEAF_ID_BRAKE, IDLE_1C3, out) == GW_SUBSTITUTE);
     CHECK(leaf_1c3_valid(out));
     EQ(leaf_1c3_pressure(out), 200);
     EQ(out[5] & 0x03, IDLE_1C3[5] & 0x03);     /* stock counter preserved */
@@ -160,16 +177,33 @@ static void test_engine(void) {
     gw_set_op(&s, 1000, true, true, 200, false, 0);
     CHECK(gw_on_adas_frame(&s, 1100, LEAF_ID_BRAKE, IDLE_1C3, out) == GW_FORWARD);
 
-    /* engaged, op regen, stock 2B0 idle in Park state -> substitute op command,
-     * keeping the stock byte-3 state field and counter */
+    /* engaged, op regen, stock 2B0 active -> substitute op command, keeping the stock
+     * byte-3 state field and counter */
+    uint8_t act[8];
+    leaf_2b0_encode(act, 2500, true, 7); act[3] = 0x8c;
     gw_init(&s, 50);
     gw_set_op(&s, 1000, true, false, 0, true, 2700);
-    CHECK(gw_on_adas_frame(&s, 1000, LEAF_ID_ACCEL, PARK_2B0, out) == GW_SUBSTITUTE);
+    CHECK(leaf_2b0_valid(act));
+    CHECK(gw_on_adas_frame(&s, 1000, LEAF_ID_ACCEL, act, out) == GW_SUBSTITUTE);
     CHECK(leaf_2b0_valid(out));
     EQ(leaf_2b0_command(out), 2700);
-    EQ(out[3], PARK_2B0[3]);
+    EQ(out[3], act[3]);
     CHECK(leaf_2b0_active(out));
-    EQ(out[6] >> 4, PARK_2B0[6] >> 4);
+    EQ(out[6] >> 4, act[6] >> 4);
+
+    /* the same request against stock's INACTIVE frames (ICC off, or in Park): untouched, whatever
+     * openpilot asks. Fourth drive: 8 s of this ended in a malfunction warning. */
+    for (int k = 0; k < 2; k++) {
+        const uint8_t *idle = k ? PARK_2B0 : IDLE_2B0;
+        gw_init(&s, 50);
+        icc_on(&s, 990);
+        gw_set_op(&s, 1000, true, true, 659, true, LEAF_2B0_BRAKE);
+        CHECK(gw_on_adas_frame(&s, 1000, LEAF_ID_ACCEL, idle, out) == GW_FORWARD);
+        CHECK(memcmp(out, idle, 8) == 0);
+        CHECK(gw_on_adas_frame(&s, 1000, LEAF_ID_BRAKE, IDLE_1C3, out) == GW_FORWARD);
+        CHECK(memcmp(out, IDLE_1C3, 8) == 0);
+        CHECK(!gw_handing_back(&s, 1000));
+    }
 
     /* engaged, op accel against the same idle stock frame -> forward stock untouched */
     gw_init(&s, 50);
@@ -217,13 +251,14 @@ static void op_brake(gw_state *s, uint32_t t, int pressure, bool active, unsigne
     gw_on_op_frame(s, t, LEAF_ID_BRAKE, d);
 }
 
-/* Present both stock idle frames at `now` and check what goes out for each.
+/* Present both stock idle frames (ICC active) at `now` and check what goes out for each.
  * want_cmd / want_p < 0: that frame must leave untouched, byte for byte. */
 static void stock_out(gw_state *s, uint32_t now, int want_cmd, int want_p) {
-    uint8_t out[8];
-    gw_action a = gw_on_adas_frame(s, now, LEAF_ID_ACCEL, IDLE_2B0, out);
+    uint8_t out[8], ACT_IDLE[8];
+    leaf_2b0_encode(ACT_IDLE, LEAF_2B0_IDLE, true, 0);       /* ICC controlling, asking for nothing */
+    gw_action a = gw_on_adas_frame(s, now, LEAF_ID_ACCEL, ACT_IDLE, out);
     if (want_cmd < 0) {
-        EQ(a, GW_FORWARD); CHECK(memcmp(out, IDLE_2B0, 8) == 0);
+        EQ(a, GW_FORWARD); CHECK(memcmp(out, ACT_IDLE, 8) == 0);
     } else {
         EQ(a, GW_SUBSTITUTE); CHECK(leaf_2b0_valid(out));
         EQ(leaf_2b0_command(out), want_cmd); CHECK(leaf_2b0_active(out));
@@ -262,10 +297,11 @@ static void op_frame_scenarios(uint32_t b) {
         op_accel(&s, b + t, 2700, true, t / 10);
         stock_out(&s, b + t, t <= 50 ? 2700 : -1, t <= 50 ? 264 : -1);
         if (t == 10) {  /* both fresh: exact frames (0x1C3 as in the 2026-12-18 review's replay) */
-            uint8_t A[8];   /* T 2700, active, stock's counter and byte-3 state */
-            leaf_2b0_encode(A, 2700, true, IDLE_2B0[6] >> 4); A[3] = IDLE_2B0[3]; A[4] |= 0x40;
+            uint8_t A[8], S2[8];   /* T 2700, active, stock's counter and byte-3 state */
+            leaf_2b0_encode(S2, LEAF_2B0_IDLE, true, IDLE_2B0[6] >> 4);   /* stock: ICC active, idle request */
+            leaf_2b0_encode(A, 2700, true, S2[6] >> 4); A[3] = S2[3]; A[4] |= 0x40;
             static const uint8_t B[8] = {0x10,0x80,0x00,0x00,0x64,0x84,0xff,0x3b};
-            gw_on_adas_frame(&s, b + t, LEAF_ID_ACCEL, IDLE_2B0, out); CHECK(memcmp(out, A, 8) == 0);
+            gw_on_adas_frame(&s, b + t, LEAF_ID_ACCEL, S2, out); CHECK(memcmp(out, A, 8) == 0);
             gw_on_adas_frame(&s, b + t, LEAF_ID_BRAKE, IDLE_1C3, out); CHECK(memcmp(out, B, 8) == 0);
         }
     }
