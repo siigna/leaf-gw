@@ -432,7 +432,8 @@ int main(void) {
     /* the request copy (0x2F9) is ours to send while openpilot is on the bus and we
      * may substitute. A change is announced at once, around the switch: bit set
      * before the first copy, clear after the last (gw_engine.h). */
-    bool mirror = sup_heartbeat(&SUP) && sup_inline(&SUP) && sub_on && gw_op_present(&S, now);
+    bool mirror = sup_heartbeat(&SUP) && sup_inline(&SUP) && sub_on &&
+                  (gw_op_present(&S, now) || gw_handing_back(&S, now));   /* a hand-back still differs from stock */
     bool mirror_edge = mirror != S.mirror;
     if (mirror_edge && !mirror) { gw_set_mirror(&S, false); }
 

@@ -284,14 +284,24 @@ engagements (`gwrec6.log`, 20 Hz):
   request, which only it and the gateway saw, ran down to 2057, 722 counts
   away. The car slowed from 38 to 23 km/h. **ICC stayed engaged throughout**,
   where the second engagement lost it in 0.19 s.
-- ICC then dropped at 22.8 km/h (the driver's brake shows 1.2 s later). Why is
-  not established; it was not the 0.2 s pattern.
+- openpilot was slowing for cars stopped at a stop sign, which stock ICC was
+  not doing: it does what a button-only approach cannot. It asked for regen
+  only (no friction request), about 0.75 m/s², and the driver judged that
+  would not stop the car in time and braked, which ended the engagement at
+  22.8 km/h.
 
 **A hazard this exposes.** While openpilot holds the car slower than ICC's set
-speed, ICC's own request winds up to full acceleration (T 2057 here). The
-gateway forwards stock's request the moment openpilot stops asking for more
-slowing, so openpilot letting go in that state hands the car a full
-acceleration request. Nothing limits that step yet. Here ICC cancelled first.
+speed, ICC's own request winds up to full acceleration (T 2057 here). While
+openpilot is active the car gets openpilot's request, so nothing happens; but
+if openpilot stops commanding with ICC still engaged (it disengages alone,
+its process dies, its frames go stale), the gateway would pass stock's
+request in one step. The gateway now hands back gradually instead: the wire
+moves toward stock's request by one count per frame (100 counts/s, the 90th
+percentile of stock's own moves toward acceleration over 100 ms in 60 fleet
+logs), only in that direction and only while ICC is active, so a stock
+request for more slowing, the brake marker and an ICC that has switched off
+still pass at once. It keeps sending the request copy meanwhile. Host-tested
+on this scenario; not driven.
 
 ## What this shows, and what it doesn't
 

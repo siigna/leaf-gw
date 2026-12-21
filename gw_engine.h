@@ -27,6 +27,9 @@ typedef struct {
     uint32_t timeout_ms;        /* stale-command fail-open threshold      */
     uint32_t accel_ms, brake_ms;      /* arrival of the last valid 0x2B0 / 0x1C3 */
     bool     accel_seen, brake_seen;
+    bool     ramp;              /* handing 0x2B0 back to stock (see GW_HANDBACK_STEP) */
+    int      ramp_cmd;          /* the last request we put on the wire           */
+    uint32_t ramp_ms;           /* ... and when                                   */
     bool     mirror;            /* sending the ADAS unit its own request as 0x2F9 */
     bool     mirror_skip;       /* 0x2F9 goes out for every other 0x2B0 (50 Hz)   */
 } gw_state;
@@ -48,9 +51,23 @@ void gw_on_op_frame(gw_state *s, uint32_t now_ms, uint32_t id, const uint8_t d[8
  * and the older one within timeout_ms, engaged or not. */
 bool gw_op_present(const gw_state *s, uint32_t now_ms);
 
+/* Handing back. While openpilot holds the car slower than ICC's set speed, ICC
+ * winds its own request up toward full acceleration (T 2057 against 2777 on the
+ * wire in the third engagement). When openpilot stops asking for more slowing,
+ * for any reason including going silent, stock's request is not passed in one
+ * step: the wire moves toward it by at most GW_HANDBACK_STEP per 0x2B0 frame
+ * (100 Hz), 100 counts/s, the 90th percentile of stock's own moves toward
+ * acceleration over 100 ms in 60 fleet logs (99th: 350 counts/s). Only that
+ * direction is limited and only while stock's frame is active: a stock request
+ * for more slowing, the brake marker and an ICC that switched off pass at once.
+ * openpilot's own requests are not slowed by this. PROVISIONAL, not driven. */
+#define GW_HANDBACK_STEP 1
+bool gw_handing_back(const gw_state *s, uint32_t now_ms);
+
 /* The request copy. While the gateway may substitute 0x2B0, the car's 0x2F9
  * would carry the substituted request back to the ADAS unit, which then drops
- * ICC. So for as long as openpilot is present the gateway sends the ADAS unit a
+ * ICC. So for as long as openpilot is present (or a hand-back is running) the
+ * gateway sends the ADAS unit a
  * 0x2F9 built from the ADAS unit's OWN request on the V-CAN port, and the comma
  * blocks the car's. The heartbeat's MIRROR bit tells the comma which of the two
  * is on; the backend must send a heartbeat with the bit set BEFORE
@@ -67,7 +84,7 @@ typedef enum { GW_FORWARD = 0, GW_SUBSTITUTE = 1 } gw_action;
  * `id` is the frame's CAN id, `in` its 8 bytes. On GW_FORWARD the frame is
  * passed through unchanged (out == in). On GW_SUBSTITUTE, out holds the frame
  * to send instead. Frames other than 0x1C3/0x2B0 always forward. */
-gw_action gw_on_adas_frame(const gw_state *s, uint32_t now_ms,
+gw_action gw_on_adas_frame(gw_state *s, uint32_t now_ms,
                            uint32_t id, const uint8_t in[8], uint8_t out[8]);
 
 #endif

@@ -219,7 +219,7 @@ static void op_brake(gw_state *s, uint32_t t, int pressure, bool active, unsigne
 
 /* Present both stock idle frames at `now` and check what goes out for each.
  * want_cmd / want_p < 0: that frame must leave untouched, byte for byte. */
-static void stock_out(const gw_state *s, uint32_t now, int want_cmd, int want_p) {
+static void stock_out(gw_state *s, uint32_t now, int want_cmd, int want_p) {
     uint8_t out[8];
     gw_action a = gw_on_adas_frame(s, now, LEAF_ID_ACCEL, IDLE_2B0, out);
     if (want_cmd < 0) {
@@ -324,6 +324,85 @@ static void test_op_frames(void) {
     op_frame_scenarios(0xFFFFFF00u);   /* the scenarios cross the uint32 wrap */
 }
 
+/* one stock 0x2B0 frame in, the request that goes to the car out */
+static int wire(gw_state *s, uint32_t now, int stock_cmd, bool stock_active) {
+    uint8_t in[8], out[8];
+    leaf_2b0_encode(in, stock_cmd, stock_active, (uint8_t)(now / 10));
+    gw_action a = gw_on_adas_frame(s, now, LEAF_ID_ACCEL, in, out);
+    if (a == GW_FORWARD) CHECK(memcmp(in, out, 8) == 0);
+    else { CHECK(leaf_2b0_valid(out)); CHECK(memcmp(in, out, 8) != 0); EQ(out[6] >> 4, in[6] >> 4); }
+    return leaf_2b0_command(out);
+}
+
+/* The third engagement's end state: openpilot holding T 2777, stock wound up to 2057. */
+static void handback_scenarios(uint32_t b, bool silent) {
+    gw_state s; gw_init(&s, 50);
+    uint32_t t = b;
+    for (int i = 0; i < 20; i++, t += 10) {
+        op_accel(&s, t, 2777, true, i); op_brake(&s, t, 0, false, i);
+        EQ(wire(&s, t, 2057, true), 2777);
+    }
+    CHECK(gw_handing_back(&s, t));
+    /* openpilot lets go: by going silent, or by sending inactive frames */
+    int prev = 2777, n = 0;
+    if (silent) {                                /* its last command still counts for timeout_ms: 190 ms stale at most */
+        for (int i = 0; i < 4; i++, t += 10) EQ(wire(&s, t, 2057, true), 2777);
+        t += 10;                                 /* last frame at b+190, now b+250: stale */
+    }
+    for (; n < 2000; n++, t += 10) {
+        if (!silent) { op_accel(&s, t, LEAF_2B0_IDLE, false, n); op_brake(&s, t, 0, false, n); }
+        int w = wire(&s, t, 2057, true);
+        if (w == 2057) break;
+        EQ(w, prev - GW_HANDBACK_STEP);          /* one step per frame, never a jump */
+        CHECK(gw_handing_back(&s, t));           /* the request copy stays ours meanwhile */
+        prev = w;
+    }
+    EQ(n, (2777 - 2057) / GW_HANDBACK_STEP - 1);
+    EQ(prev, 2057 + GW_HANDBACK_STEP);
+    CHECK(!gw_handing_back(&s, t));
+    EQ(wire(&s, t + 10, 2057, true), 2057);      /* and it is over: stock's frames pass untouched */
+    EQ(wire(&s, t + 20, 2100, true), 2100);
+    EQ(wire(&s, t + 30, 2000, true), 2000);      /* no ramp left behind to catch a later stock move */
+
+    /* during a hand-back, stock asking for more slowing than the ramp passes at once, and ends it */
+    gw_init(&s, 50); t = b;
+    op_accel(&s, t, 2700, true, 0); op_brake(&s, t, 0, false, 0);
+    EQ(wire(&s, t, 2100, true), 2700);
+    t += 60;                                      /* openpilot stale */
+    EQ(wire(&s, t, 2100, true), 2100);            /* 60 ms without a 0x2B0 either: the hold is stale too, no ramp */
+    gw_init(&s, 50); t = b;
+    op_accel(&s, t, 2700, true, 0); op_brake(&s, t, 0, false, 0);
+    EQ(wire(&s, t, 2100, true), 2700);
+    for (int i = 1; i <= 8; i++) EQ(wire(&s, t + 10 * i, 2100, true), 2700 - (i <= 5 ? 0 : (i - 5) * GW_HANDBACK_STEP));
+    EQ(wire(&s, t + 90, 2900, true), 2900);       /* stock brakes harder: untouched */
+    EQ(wire(&s, t + 100, 2100, true), 2100);      /* the hand-back ended there */
+
+    /* the brake marker and an ICC that switched off are never held back */
+    for (int k = 0; k < 2; k++) {
+        gw_init(&s, 50); t = b;
+        op_accel(&s, t, 2700, true, 0); op_brake(&s, t, 0, false, 0);
+        EQ(wire(&s, t, 2100, true), 2700);
+        t += 60;
+        op_accel(&s, t - 55, 2700, true, 1);      /* keep the hold fresh but openpilot stale: only one half */
+        EQ(wire(&s, t - 50, 2100, true), 2700);
+        if (k == 0) EQ(wire(&s, t, LEAF_2B0_BRAKE, true), LEAF_2B0_BRAKE);
+        else        EQ(wire(&s, t, LEAF_2B0_IDLE, false), LEAF_2B0_IDLE);
+        CHECK(!gw_handing_back(&s, t));
+    }
+
+    /* openpilot's own move toward acceleration is not slowed while it is active */
+    gw_init(&s, 50); t = b;
+    op_accel(&s, t, 2777, true, 0); op_brake(&s, t, 0, false, 0);
+    EQ(wire(&s, t, 2057, true), 2777);
+    op_accel(&s, t + 10, 2400, true, 1); op_brake(&s, t + 10, 0, false, 1);
+    EQ(wire(&s, t + 10, 2057, true), 2400);
+}
+
+static void test_handback(void) {
+    handback_scenarios(1000, true);  handback_scenarios(1000, false);
+    handback_scenarios(0xFFFFFF00u, true);  handback_scenarios(0xFFFFFF00u, false);   /* across the wrap */
+}
+
 /* 0x2B0 -> 0x2F9 pairs from stock logs (the car's own relay) */
 static void test_mirror(void) {
     static const struct { uint8_t req[8]; uint8_t copy[2]; } V[] = {
@@ -391,6 +470,7 @@ int main(void) {
     test_engine();
     test_op_frames();
     test_mirror();
+    test_handback();
     if (fails) { printf("\n%d test(s) FAILED\n", fails); return 1; }
     printf("all tests passed\n");
     return 0;

@@ -257,6 +257,11 @@ bench step as pinning which V-CAN segment is panda bus 2.)
 - the gateway **heartbeat** (`0x5FF`, 50 Hz, sent on the V-CAN port): openpilot
   only offers longitudinal when it sees it at startup, and panda drops control if
   it stops, so openpilot can't think it is driving when no gateway is inline;
+- the **hand-back**: when openpilot stops asking for more slowing than stock
+  (or goes silent), the wire moves toward stock's request by at most 100
+  counts/s, because ICC winds its request up to full acceleration while
+  openpilot holds the car slower. Only toward acceleration, only while ICC is
+  active. Provisional rate, not driven;
 - the **request copy** (`0x2F9`): the car relays every `0x2B0` request onto V-CAN
   (inverted T plus the frame's counter, every second frame), and the ADAS unit
   drops ICC within 0.2 s when that copy stops matching what it sent. So while
