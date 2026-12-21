@@ -146,6 +146,9 @@ came 190 ms after the substitution began, which is that lag plus a few frames.
 Vehicle motion can't be it: 35 counts is about 0.02 m/s², invisible in 0.2 s.
 This is an inference from timing, not a decoded check.
 
+(Later drives ruled `0x180` out and found the frame that is checked: see
+"What cancels ICC" below.)
+
 **What it means.** With the stock ADAS unit live, the gateway cannot hold a
 `0x2B0` request different from stock's for more than about 0.2 s, in either
 direction. That is the core of the design, so it needs one of:
@@ -206,6 +209,48 @@ the first 0.1 s after the bus woke (no frames before it) and one 6.4 s later,
 all parked, before any engagement. They look like the ADAS unit starting up
 with the recorder already running, which no earlier log covers; that is not
 confirmed.
+
+## What cancels ICC: the request's copy on V-CAN
+
+The second engagement left an inference: the ADAS unit drops ICC because the
+`0x180` echo stops matching its request. Three more drives tested that from the
+other side, with the gateway only forwarding and openpilot longitudinal off. A
+temporary hook in the comma's panda (not in any patch set, removed afterwards)
+altered one frame in the copy the panda forwards to the ADAS unit, for a few
+seconds after a tap of the follow-distance button. The car side kept the real
+frame.
+
+**It is not `0x180`.** Nine windows of about 3 s each gave the ADAS unit an
+echo that read as the idle request, while it was asking for anything from
+T 2357 to T 2838 (`echorec3.log`). ICC stayed engaged through every window and
+its requests carried on as usual.
+
+**`0x2F9` carries the request back.** A scan of that drive for anything on the
+three buses that follows T found one frame: `0x2F9`, on panda bus 0 (the car
+side of V-CAN), 2 bytes at 50 Hz. Its top 12 bits are 4093 − T of the `0x2B0`
+request about 50 ms earlier (fit −0.9993·T + 4093.4, RMSE 3 counts over 3,384
+active frames; correlation −1.000), and 1500 when the request is the idle
+2595. The low nibble moves smoothly with it. Something on the car side relays
+the Chassis CAN request onto V-CAN; which unit is not established.
+
+**The ADAS unit compares it with what it sent.** With the hook clearing two
+bits of that value in the ADAS unit's copy (so it read 64 or 96 counts more
+decelerating than the request), ICC cancelled in all three windows where the
+copy differed, 0.18, 0.17 and 0.19 s after the first altered frame
+(`echorec4.log`): once in steady cruise, once while braking at T 2837 and
+once while accelerating at T 2349. Two earlier taps in the same drive changed
+nothing, because those bits were already clear, and ICC stayed engaged. The
+0.19 s matches the second engagement, where the gateway's substitution made
+the real `0x2F9` differ.
+
+So the gateway can hold a different `0x2B0` request only if the ADAS unit's
+copy of `0x2F9` keeps carrying the ADAS unit's own request. The comma's panda
+is the only thing between the two; it would need the stock request from the
+gateway, and a rule that builds the frame, since the forwarding hook used here
+can only clear bits. Not built. It hides from the ADAS unit that its request
+is not the one being relayed, which is what substitution means, and the
+tolerance of the check (below 64 counts, above the few counts of ordinary
+jitter) and its exact timing are not measured.
 
 ## What this shows, and what it doesn't
 
