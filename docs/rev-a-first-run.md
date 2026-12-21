@@ -332,10 +332,39 @@ copies, ICC engaged throughout.
   its own standstill hold, then about 3 s later its frames went inactive and
   its status byte (`0x30F` byte 0) left 8 for 24, then 40. For the next 8 s
   the gateway kept openpilot's brake hold (marker, pressure 659) on the wire
-  over stock's inactive frames, until ICC switched off. Whether that caused
-  the warning is not shown, but openpilot has no business commanding while
-  ICC is not: the gateway now substitutes nothing while the ADAS unit's
-  `0x2B0` is inactive. Host-tested, not driven.
+  over stock's inactive frames, until ICC switched off. The gateway now
+  substitutes nothing while the ADAS unit's `0x2B0` is inactive.
+
+**What the frames show about that warning** (route log, times from the status
+byte's 8 to 24 step):
+
+| when | what |
+|---|---|
+| −10 ms | `0x28F` byte 2 `44` to `04` on Chassis CAN. That bit (byte 2 bit 6) is set in 99.7 % of frames with ICC active and never with it inactive on 30 stock logs; here it clears one frame before the ADAS unit's own status changes, so it reads as the car side leaving ICC control, about 3 s into stock's standstill hold |
+| 0 | ADAS status byte 8 to 24; stock's friction request ends. openpilot's hold (marker, 659) was already on the wire and stays, with no reaction |
+| +1.94 s | openpilot releases; the wire carries stock's inactive idle frame |
+| +5.849 s | openpilot asks to hold again; the gateway puts an ACTIVE marker frame and pressure 659 on the wire over stock's inactive ones |
+| +5.869 s | `0x239` byte 2 changes (car side, V-CAN), 20 ms later |
+| +6.62 s | `0x4CC` (the dash message frame) changes: the warning |
+| +7.9 s | ICC off |
+
+So the car side keeps its own record of whether ICC is in control, and a
+request that goes active while it is not is treated as a fault within one
+frame. A hold that was already active when the car left ICC control drew no
+reaction for 1.9 s. Substituting with ICC off is therefore not a way to drive
+the car without ICC; the guard above is the right behaviour, and openpilot
+needs to stop commanding (and resume through ICC's own resume) when the status
+byte leaves 8.
+
+## Fifth drive: ICC's low-speed cutoff
+
+With the guard and the corrected hand-back (`gwrec8.log`): 102 s engaged,
+45 s of substitution, no gaps, no warning. ICC cancelled itself three times
+at 23.0 km/h (22.99, 23.01, 23.08) while openpilot was slowing for stop signs
+with nothing ahead, and the third engagement's end was at 22.8 km/h too. On
+the fourth drive the car passed through that speed to a stop three times
+with ICC engaged, apparently with a vehicle ahead. That is stock ICC's own
+limit without a lead; openpilot follows ICC's engagement, so it ends there.
 
 ## What this shows, and what it doesn't
 
